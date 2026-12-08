@@ -51,16 +51,19 @@ trait OutputExtras { self: Output =>
       // outputs() gives us copies, that we can change
       val outputs0 = outputs()
       // merging consecutive stream outputs of the same stream, like the Jupyter UIs do
+      // (only when both texts are strings, the text of stream outputs can also be an array of
+      // lines in outputs set by users)
       val merged = (outputs0.lastOption, output.value.get("output_type")) match {
         case (Some(last: ujson.Obj), Some(ujson.Str("stream")))
             if last.value.get("output_type").contains(ujson.Str("stream")) &&
             last.value.get("name") == output.value.get("name") =>
-          val text = (last.value.get("text"), output.value.get("text")) match {
-            case (Some(ujson.Str(a)), Some(ujson.Str(b))) => a + b
-            case _                                        => ""
+          (last.value.get("text"), output.value.get("text")) match {
+            case (Some(ujson.Str(a)), Some(ujson.Str(b))) =>
+              last("text") = ujson.Str(a + b)
+              Some(outputs0)
+            case _ =>
+              None
           }
-          last("text") = ujson.Str(text)
-          Some(outputs0)
         case _ =>
           None
       }

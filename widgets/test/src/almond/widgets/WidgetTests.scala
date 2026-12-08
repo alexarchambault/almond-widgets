@@ -536,6 +536,25 @@ object WidgetTests extends TestSuite {
         // outputs() gives copies of the outputs
         outputs0.head("output_type") = str("changed")
         assert(out.outputs().head("output_type") == str("display_data"))
+
+        // stream outputs whose text is an array of lines aren't merged with new ones
+        val lines = ujson.Obj(
+          "output_type" -> str("stream"),
+          "name"        -> str("stdout"),
+          "text"        -> ujson.Arr(str("a\n"), str("b\n"))
+        )
+        out.outputs() = Seq(lines)
+        out.appendStdout("c\n")
+        assert(
+          out.outputs() == Seq(
+            lines,
+            ujson.Obj(
+              "output_type" -> str("stream"),
+              "name"        -> str("stdout"),
+              "text"        -> str("c\n")
+            )
+          )
+        )
       }
     }
 
