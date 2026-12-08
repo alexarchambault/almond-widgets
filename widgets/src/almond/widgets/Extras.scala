@@ -45,8 +45,9 @@ trait ButtonExtras { self: Button =>
   */
 trait OutputExtras { self: Output =>
 
+  // atomically, so that outputs appended concurrently by other threads aren't lost
   private def appendOutput(output: ujson.Obj): Unit =
-    holdSync {
+    atomically {
       // outputs() gives us copies, that we can change
       val outputs0 = outputs()
       // merging consecutive stream outputs of the same stream, like the Jupyter UIs do

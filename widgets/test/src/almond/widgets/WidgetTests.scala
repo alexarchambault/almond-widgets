@@ -539,6 +539,23 @@ object WidgetTests extends TestSuite {
       }
     }
 
+    test("concurrent outputs") {
+      withEnv { implicit env =>
+        val out = Output().open()
+        val threads = (1 to 4).map { n =>
+          thread {
+            for (_ <- 1 to 100)
+              if (n % 2 == 0) out.appendStdout("o") else out.appendStderr("e")
+          }
+        }
+        threads.foreach(_.start())
+        threads.foreach(_.join())
+        val texts = out.outputs().map(o => o("text").str)
+        assert(texts.mkString.length == 400)
+        assert(texts.mkString.count(_ == 'o') == 200)
+      }
+    }
+
     test("links") {
       withEnv { implicit env =>
         val a        = IntSlider()
