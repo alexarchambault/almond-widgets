@@ -156,6 +156,13 @@ object WidgetTests extends TestSuite {
         slider.value() = 6
         assert(slider.toString == "IntSlider(description=\"n\", max=10, value=6)")
         assert(Label().toString == "Label()")
+
+        // properties whose value can't be decoded
+        val generic = new GenericWidget("M", "m", "*", None, "m", "*")
+        assert(generic.field[Int]("count").toString.startsWith("StateProp(count, <error: "))
+        val slider0 = IntSlider()
+        slider0.setStateValue("value", Encoded(str("nope")))
+        assert(slider0.value.toString.startsWith("StateProp(value, <error: "))
       }
     }
 
