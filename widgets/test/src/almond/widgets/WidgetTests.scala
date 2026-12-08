@@ -651,6 +651,23 @@ object WidgetTests extends TestSuite {
       }
     }
 
+    test("output bytes") {
+      withEnv { implicit env =>
+        val out   = Output()
+        val bytes = "h\u00e9\u20ac\ud83d\ude00\n".getBytes(StandardCharsets.UTF_8)
+        out.capture {
+          // writing byte by byte, flushing each time, splits the UTF-8 sequences of characters
+          for (b <- bytes) {
+            Console.out.write(Array(b))
+            Console.out.flush()
+          }
+          // incomplete sequence at the end
+          Console.out.write(Array(bytes(1)))
+        }
+        assert(out.outputs().map(_("text")) == Seq(str("h\u00e9\u20ac\ud83d\ude00\n\ufffd")))
+      }
+    }
+
     test("clear output") {
       withEnv { implicit env =>
         val out = Output().open()

@@ -180,14 +180,22 @@ trait OutputExtras { self: Output =>
         buffer.synchronized(buffer.write(b))
       override def write(b: Array[Byte], off: Int, len: Int): Unit =
         buffer.synchronized(buffer.write(b, off, len))
-      override def flush(): Unit = {
-        val s = buffer.synchronized {
-          val s = new String(buffer.toByteArray, StandardCharsets.UTF_8)
+      // appending with the lock held, so that text flushed concurrently is appended in order
+      private def flush(all: Boolean): Unit =
+        buffer.synchronized {
+          val bytes = buffer.toByteArray
+          // keeping an incomplete UTF-8 sequence at the end for later, when bytes get written
+          // directly (when copying streams, say), rather than via the methods of PrintStream
+          val len = if (all) bytes.length else OutputExtras.completeUtf8Length(bytes)
           buffer.reset()
-          s
+          buffer.write(bytes, len, bytes.length - len)
+          if (len > 0)
+            append(new String(bytes, 0, len, StandardCharsets.UTF_8))
         }
-        append(s)
-      }
+      override def flush(): Unit =
+        flush(all = false)
+      override def close(): Unit =
+        flush(all = true)
     }
     new PrintStream(stream, true, "UTF-8")
   }
@@ -219,8 +227,31 @@ trait OutputExtras { self: Output =>
         appendException(e)
     }
     finally {
-      out.flush()
-      err.flush()
+      out.close()
+      err.close()
+    }
+  }
+}
+
+private[widgets] object OutputExtras {
+
+  /** The length of `bytes`, minus that of an incomplete UTF-8 sequence at its end, if any */
+  def completeUtf8Length(bytes: Array[Byte]): Int = {
+    val len = bytes.length
+    // the start of the last sequence, skipping continuation bytes (at most 3)
+    var start = len - 1
+    while (start >= 0 && start >= len - 3 && (bytes(start) & 0xc0) == 0x80)
+      start -= 1
+    if (start < 0) len
+    else {
+      val lead = bytes(start) & 0xff
+      val sequenceLength =
+        if (lead >= 0xf8) 1 // invalid, nothing to wait for
+        else if (lead >= 0xf0) 4
+        else if (lead >= 0xe0) 3
+        else if (lead >= 0xc0) 2
+        else 1
+      if (len - start < sequenceLength) start else len
     }
   }
 }
