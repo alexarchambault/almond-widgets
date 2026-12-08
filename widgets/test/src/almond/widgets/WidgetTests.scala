@@ -85,6 +85,25 @@ object WidgetTests extends TestSuite {
       val restored = Encoded.fromMessage(json, paths.value.toSeq, buffers)
       assert(restored.field("x") == value.field("x"))
       assert(restored.field("y") == value.field("y"))
+      // the order of buffers doesn't matter
+      assert(restored == value.copy(buffers = value.buffers.reverse))
+      assert(restored.hashCode == value.copy(buffers = value.buffers.reverse).hashCode)
+
+      // binary values in arrays are null, whatever the front-end puts there
+      val inArray = Encoded.fromMessage(
+        ujson.Arr(str("placeholder"), num(1)),
+        Seq(ujson.Arr(num(0))),
+        Seq(a)
+      )
+      assert(inArray == Encoded.arr(Seq(Encoded.bytes(a), Encoded(num(1)))))
+
+      // invalid indices in paths
+      for (invalid <- Seq(num(-1), num(1.5), num(Double.PositiveInfinity), num(1e10)))
+        assert(Encoded.PathElem.fromJson(invalid).isEmpty)
+
+      // last values of duplicated keys win, along with their binary values
+      val duplicated = Encoded.obj("k" -> Encoded.bytes(a), "k" -> Encoded(str("v")))
+      assert(duplicated == Encoded(ujson.Obj("k" -> str("v"))))
     }
 
     test("lazy open") {
