@@ -1,6 +1,6 @@
 package almond.widgets
 
-import java.time.{Instant, LocalDate, LocalDateTime, LocalTime, ZoneOffset}
+import java.time.{DateTimeException, Instant, LocalDate, LocalDateTime, LocalTime, ZoneOffset}
 
 import scala.reflect.ClassTag
 
@@ -74,16 +74,19 @@ object Codec {
       case json                   => unexpected("a number", json)
     }
 
+  // values out of range (or NaN) are rejected, rather than wrapped around (or taken as 0)
   implicit val int: Codec[Int] =
     fromJson[Int](ujson.Num(_)) {
-      case ujson.Num(value) => math.round(value).toInt
-      case json             => unexpected("a number", json)
+      case ujson.Num(value) if value >= Int.MinValue - 0.5 && value < Int.MaxValue + 0.5 =>
+        math.round(value).toInt
+      case json => unexpected("a 32-bit integer", json)
     }
 
   implicit val long: Codec[Long] =
     fromJson[Long](value => ujson.Num(value.toDouble)) {
-      case ujson.Num(value) => math.round(value)
-      case json             => unexpected("a number", json)
+      case ujson.Num(value) if value >= Long.MinValue.toDouble && value < Long.MaxValue.toDouble =>
+        math.round(value)
+      case json => unexpected("a 64-bit integer", json)
     }
 
   implicit val string: Codec[String] =
@@ -221,6 +224,19 @@ object Codec {
     }
   private def intField(obj: ujson.Obj, key: String): Int =
     obj.value.get(key).map(json => int.decode(Encoded(json))).getOrElse(0)
+  private def requiredIntField(obj: ujson.Obj, key: String, what: String): Int =
+    obj.value.get(key) match {
+      case Some(json) => int.decode(Encoded(json))
+      case None       => unexpected(s"$what, with a $key field", obj)
+    }
+
+  // java.time throws DateTimeException for invalid dates or times
+  private def temporal[T](what: String, json: ujson.Value)(f: => T): T =
+    try f
+    catch {
+      case e: DateTimeException =>
+        throw new IllegalArgumentException(s"Invalid $what ${json.render()}: ${e.getMessage}", e)
+    }
 
   /** Dates, sent as `{"year": …, "month": …, "date": …}`, with 0-based months */
   implicit val localDate: Codec[LocalDate] =
@@ -232,7 +248,12 @@ object Codec {
       )
     } { json =>
       val o = obj(json, "a date")
-      LocalDate.of(intField(o, "year"), intField(o, "month") + 1, intField(o, "date"))
+      val (year, month, date) = (
+        requiredIntField(o, "year", "a date"),
+        requiredIntField(o, "month", "a date"),
+        requiredIntField(o, "date", "a date")
+      )
+      temporal("date", json)(LocalDate.of(year, month + 1, date))
     }
 
   /** Times, sent as `{"hours": …, "minutes": …, "seconds": …, "milliseconds": …}` */
@@ -246,12 +267,18 @@ object Codec {
       )
     } { json =>
       val o = obj(json, "a time")
-      LocalTime.of(
-        intField(o, "hours"),
-        intField(o, "minutes"),
-        intField(o, "seconds"),
-        intField(o, "milliseconds") * 1000000
-      )
+      temporal("time", json) {
+        val millis = intField(o, "milliseconds")
+        // checking it before multiplying it, that could overflow
+        if (millis < 0 || millis > 999)
+          throw new DateTimeException(s"Invalid number of milliseconds: $millis")
+        LocalTime.of(
+          intField(o, "hours"),
+          intField(o, "minutes"),
+          intField(o, "seconds"),
+          millis * 1000000
+        )
+      }
     }
 
   /** Date-times without time zone (what the `NaiveDatetime` widget handles) */
@@ -283,5 +310,7 @@ object Codec {
           case ujson.Str("any") => None
           case _                => Some(codec.decode(value))
         }
+      override def references(value: Option[T]) =
+        value.toSeq.flatMap(codec.references)
     }
 }

@@ -779,6 +779,38 @@ object WidgetTests extends TestSuite {
       }
     }
 
+    test("codecs") {
+      def fails[T](codec: Codec[T], json: ujson.Value): Boolean =
+        scala.util.Try(codec.decode(Encoded(json))) match {
+          case scala.util.Failure(_: IllegalArgumentException) => true
+          case _                                               => false
+        }
+      assert(Codec.int.decode(Encoded(num(2.6))) == 3)
+      assert(Codec.int.decode(Encoded(num(Int.MaxValue))) == Int.MaxValue)
+      assert(Codec.int.decode(Encoded(num(Int.MinValue))) == Int.MinValue)
+      for (invalid <- Seq(3e9, -3e9, Double.NaN, Double.PositiveInfinity))
+        assert(fails(Codec.int, num(invalid)))
+      assert(Codec.long.decode(Encoded(num(3e9))) == 3000000000L)
+      assert(fails(Codec.long, num(Double.PositiveInfinity)))
+      assert(fails(Codec.long, num(Double.NaN)))
+
+      def date(fields: (String, ujson.Value)*) = ujson.Obj.from(fields)
+      assert(fails(Codec.localDate, date()))
+      assert(fails(Codec.localDate, date("month" -> num(0), "date" -> num(1))))
+      assert(fails(
+        Codec.localDate,
+        date("year" -> num(2020), "month" -> num(12), "date" -> num(1))
+      ))
+      assert(fails(Codec.localTime, date("hours" -> num(25))))
+      assert(fails(Codec.localTime, date("hours" -> num(1), "milliseconds" -> num(5000))))
+      assert(Codec.localTime.decode(Encoded(date("hours" -> num(1)))) == LocalTime.of(1, 0))
+
+      withEnv { implicit env =>
+        val w = Label()
+        assert(Codec.orAny(Codec.widget[Label]).references(Some(w)) == Seq(w))
+      }
+    }
+
     test("close") {
       withEnv { implicit env =>
         val w = Label().open()
