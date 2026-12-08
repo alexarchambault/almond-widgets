@@ -104,11 +104,17 @@ object Codec {
       case json             => unexpected("a string or null", json)
     }
 
+  /** Binary data
+    *
+    * Arrays are copied, so that changing them doesn't change the state of widgets (and so that
+    * changing an array, then setting it again, is seen as a change).
+    */
   implicit val bytes: Codec[Array[Byte]] =
     new Codec[Array[Byte]] {
-      def encode(value: Array[Byte]) = Encoded.bytes(value)
+      def encode(value: Array[Byte]) =
+        Encoded.bytes(if (value == null) Array.emptyByteArray else value.clone())
       def decode(value: Encoded) =
-        value.bytes.getOrElse {
+        value.bytes.map(_.clone()).getOrElse {
           value.json match {
             case ujson.Null => Array.emptyByteArray
             case json       => unexpected("binary data", json)

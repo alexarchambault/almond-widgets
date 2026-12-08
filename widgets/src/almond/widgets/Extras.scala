@@ -8,7 +8,7 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.time.Instant
-import java.util.Locale
+import java.util.{Arrays, Locale}
 
 import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
@@ -208,6 +208,19 @@ final case class UploadedFile(
   content: Array[Byte],
   lastModified: Instant
 ) {
+  // comparing contents, rather than the references of arrays
+  override def equals(obj: Any): Boolean =
+    obj match {
+      case other: UploadedFile =>
+        name == other.name &&
+        mimeType == other.mimeType &&
+        size == other.size &&
+        Arrays.equals(content, other.content) &&
+        lastModified == other.lastModified
+      case _ => false
+    }
+  override def hashCode(): Int =
+    (name, mimeType, size, Arrays.hashCode(content), lastModified).##
   override def toString: String =
     s"UploadedFile($name, $mimeType, $size bytes, last modified $lastModified)"
 }
@@ -220,14 +233,17 @@ object UploadedFile {
           "name"          -> Encoded(ujson.Str(file.name)),
           "type"          -> Encoded(ujson.Str(file.mimeType)),
           "size"          -> Encoded(ujson.Num(file.size.toDouble)),
-          "content"       -> Encoded.bytes(file.content),
+          "content"       -> Codec.bytes.encode(file.content),
           "last_modified" -> Encoded(ujson.Num(file.lastModified.toEpochMilli.toDouble))
         )
       def decode(value: Encoded): UploadedFile =
         value.json match {
           case obj: ujson.Obj =>
             def field[T](key: String, codec: Codec[T], default: T): T =
-              if (obj.value.contains(key)) codec.decode(value.field(key)) else default
+              obj.value.get(key) match {
+                case None | Some(ujson.Null) => default
+                case Some(_)                 => codec.decode(value.field(key))
+              }
             UploadedFile(
               field("name", Codec.optionalString, ""),
               field("type", Codec.optionalString, ""),

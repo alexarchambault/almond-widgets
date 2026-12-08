@@ -482,6 +482,20 @@ object WidgetTests extends TestSuite {
         assert(sent.head.bufferPaths == ujson.Arr(ujson.Arr(str("value"))))
         assert(sent.head.buffers.map(_.toSeq) == Seq(Seq[Byte](5)))
 
+        // arrays are copied, changing them doesn't change the state
+        val array = Array[Byte](6, 7)
+        image.value() = array
+        env.comm.take()
+        array(0) = 8
+        assert(image.value().toSeq == Seq[Byte](6, 7))
+        image.value() = array
+        assert(env.comm.take().length == 1)
+        image.value()(0) = 9
+        assert(image.value().toSeq == Seq[Byte](8, 7))
+
+        image.value() = null
+        assert(image.value().isEmpty)
+
         val url = Image.fromUrl("https://example.com/a.png")
         assert(url.format() == "url")
         assert(new String(url.value(), StandardCharsets.UTF_8) == "https://example.com/a.png")
@@ -520,6 +534,27 @@ object WidgetTests extends TestSuite {
         assert(files.length == 1)
         // file contents aren't echoed
         assert(env.comm.take().isEmpty)
+
+        assert(
+          value.head == UploadedFile(
+            "hello.txt",
+            "text/plain",
+            5L,
+            "hello".getBytes(StandardCharsets.UTF_8),
+            Instant.ofEpochMilli(1700000000000L)
+          )
+        )
+
+        // null fields are like missing ones
+        val nulls = UploadedFile.codec.decode(
+          Encoded(ujson.Obj(
+            "name"          -> str("a"),
+            "size"          -> ujson.Null,
+            "last_modified" -> ujson.Null
+          ))
+        )
+        assert(nulls.size == 0L)
+        assert(nulls.lastModified == Instant.EPOCH)
       }
     }
 
