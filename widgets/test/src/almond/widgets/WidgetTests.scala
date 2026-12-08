@@ -346,6 +346,11 @@ object WidgetTests extends TestSuite {
 
         val slider = SelectionSlider(options = Seq("x", "y"))
         assert(slider.value() == "x")
+        // selection sliders always have a value selected, so they need options
+        assert(scala.util.Try(SelectionSlider(options = Seq.empty[String])).isFailure)
+        assert(scala.util.Try(SelectionRangeSlider(options = Seq.empty[String])).isFailure)
+        assert(scala.util.Try(slider.setOptions(Nil)).isFailure)
+        assert(slider.value() == "x")
       }
     }
 

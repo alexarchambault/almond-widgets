@@ -23,6 +23,9 @@ trait SelectionWidget[T, F[_]] extends ValueWidget[F[T]] {
   /** The selection, upon creation, or when options change */
   protected def initialIndex(optionCount: Int): F[Int]
 
+  /** Whether there must be options, for widgets that always have a value selected */
+  protected def needsOptions: Boolean = false
+
   // changed along with the other fields of the selection, in atomically blocks
   @volatile private var options0: Vector[T] = Vector.empty
 
@@ -52,8 +55,14 @@ trait SelectionWidget[T, F[_]] extends ValueWidget[F[T]] {
     *
     * @param labels
     *   labels of the options, defaults to the `toString` of the options if empty
+    * @throws IllegalArgumentException
+    *   if `options` is empty and this widget always has a value selected (selection sliders)
     */
   final def setOptions(options: Seq[T], labels: Seq[String] = Nil): Unit = {
+    require(
+      options.nonEmpty || !needsOptions,
+      s"${getClass.getSimpleName} needs at least one option"
+    )
     require(
       labels.isEmpty || labels.length == options.length,
       s"Got ${labels.length} labels for ${options.length} options"
@@ -141,6 +150,8 @@ trait SliderSelectionWidget[T] extends SelectionWidget[T, SelectionWidget.Id] {
     f(selection)
   protected def initialIndex(optionCount: Int): Int =
     0
+  override protected def needsOptions: Boolean =
+    true
 
   private[widgets] final def initSelection(options: Seq[T], labels: Seq[String], value: Option[T])
     : Unit = {
@@ -174,6 +185,8 @@ trait RangeSelectionWidget[T] extends SelectionWidget[T, SelectionWidget.Pair] {
     (f(selection._1), f(selection._2))
   protected def initialIndex(optionCount: Int): (Int, Int) =
     (0, 0)
+  override protected def needsOptions: Boolean =
+    true
 
   private[widgets] final def initSelection(
     options: Seq[T],

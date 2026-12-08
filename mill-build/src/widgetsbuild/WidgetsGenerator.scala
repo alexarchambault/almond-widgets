@@ -32,17 +32,21 @@ object WidgetsGenerator {
   private final case class SelectionKind(
     parent: String,
     valueType: String,
-    valueDefault: String
+    valueDefault: String,
+    // like in ipywidgets, sliders need options, as they always have a value selected
+    needsOptions: Boolean = false
   )
 
   private val selectionKinds = Map(
-    "DropdownModel"             -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "RadioButtonsModel"         -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "SelectModel"               -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "ToggleButtonsModel"        -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "SelectionSliderModel"      -> SelectionKind("SliderSelectionWidget", "Option[T]", "None"),
-    "SelectMultipleModel"       -> SelectionKind("MultipleSelectionWidget", "Seq[T]", "Nil"),
-    "SelectionRangeSliderModel" -> SelectionKind("RangeSelectionWidget", "Option[(T, T)]", "None")
+    "DropdownModel"        -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
+    "RadioButtonsModel"    -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
+    "SelectModel"          -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
+    "ToggleButtonsModel"   -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
+    "SelectionSliderModel" ->
+      SelectionKind("SliderSelectionWidget", "Option[T]", "None", needsOptions = true),
+    "SelectMultipleModel" -> SelectionKind("MultipleSelectionWidget", "Seq[T]", "Nil"),
+    "SelectionRangeSliderModel" ->
+      SelectionKind("RangeSelectionWidget", "Option[(T, T)]", "None", needsOptions = true)
   )
 
   /** Hand-written traits some widgets extend */
@@ -426,7 +430,10 @@ object WidgetsGenerator {
     for (kind <- selectionOpt) {
       line("    *")
       line("    * @param options")
-      line("    *   values users can select")
+      line(
+        if (kind.needsOptions) "    *   values users can select (at least one)"
+        else "    *   values users can select"
+      )
       line("    * @param labels")
       line(
         "    *   labels of the options, as shown to users (defaults to the `toString` of options)"
@@ -445,7 +452,7 @@ object WidgetsGenerator {
     line("    */")
     val params = selectionOpt.toSeq.flatMap { kind =>
       Seq(
-        "options: Seq[T] = Nil",
+        if (kind.needsOptions) "options: Seq[T]" else "options: Seq[T] = Nil",
         "labels: Seq[String] = Nil",
         s"value: ${kind.valueType} = ${kind.valueDefault}"
       )
