@@ -23,7 +23,20 @@ trait SelectionWidget[T, F[_]] extends ValueWidget[F[T]] {
   /** The selection, upon creation, or when options change */
   protected def initialIndex(optionCount: Int): F[Int]
 
+  // changed along with the other fields of the selection, in atomically blocks
   @volatile private var options0: Vector[T] = Vector.empty
+
+  // not part of the state: observers of this key get notified when options0 changes
+  private def optionsKey = "\u0000options"
+
+  // what value and label depend on, on top of index and optionsLabels
+  private object optionsDependency extends Prop[Seq[T]] {
+    def widget: Widget              = SelectionWidget.this
+    def apply(): Seq[T]             = options0
+    def update(value: Seq[T]): Unit = setOptions(value)
+    def observeChange(f: (Seq[T], Seq[T]) => Unit): Subscription =
+      observeKey(optionsKey)((_, _) => f(options0, options0))
+  }
 
   /** The options users can select */
   final def options: Seq[T] =
@@ -45,10 +58,16 @@ trait SelectionWidget[T, F[_]] extends ValueWidget[F[T]] {
       labels.isEmpty || labels.length == options.length,
       s"Got ${labels.length} labels for ${options.length} options"
     )
-    holdSync {
-      options0 = options.toVector
-      optionsLabels() = if (labels.isEmpty) options.map(String.valueOf(_)) else labels
-      index() = initialIndex(options.length)
+    // changing everything at once, so that observers of value and label don't see options that
+    // don't match labels or indices
+    atomically {
+      holdSync {
+        options0 = options.toVector
+        optionsLabels() = if (labels.isEmpty) options.map(String.valueOf(_)) else labels
+        index() = initialIndex(options.length)
+      }
+      // for value observers, when neither labels nor indices change
+      notifyKey(optionsKey)
     }
   }
 
@@ -68,20 +87,28 @@ trait SelectionWidget[T, F[_]] extends ValueWidget[F[T]] {
 
   /** The selected values */
   lazy val value: DerivedProp[F[T]] =
-    derivedProp(index, optionsLabels) {
-      val options = options0
-      mapSelection(index())(options(_))
+    derivedProp(index, optionsLabels, optionsDependency) {
+      atomically {
+        val options = options0
+        mapSelection(index())(options(_))
+      }
     } { value =>
-      index() = mapSelection(value)(indexOf)
+      atomically {
+        index() = mapSelection(value)(indexOf)
+      }
     }
 
   /** The labels of the selected values */
   lazy val label: DerivedProp[F[String]] =
     derivedProp(index, optionsLabels) {
-      val labels = optionsLabels()
-      mapSelection(index())(labels(_))
+      atomically {
+        val labels = optionsLabels()
+        mapSelection(index())(labels(_))
+      }
     } { label =>
-      index() = mapSelection(label)(indexOfLabel)
+      atomically {
+        index() = mapSelection(label)(indexOfLabel)
+      }
     }
 }
 

@@ -66,6 +66,8 @@ abstract class Widget(final val manager: WidgetManager) {
   private var closed      = false
   private var holdCount   = 0
   private var held        = Vector.empty[String]
+  private var atomicDepth = 0
+  private var deferred    = Vector.empty[() => Unit]
 
   /** Declares a property, part of the state of this widget
     *
@@ -150,7 +152,7 @@ abstract class Widget(final val manager: WidgetManager) {
     value: Encoded,
     references: Seq[Widget] = Nil
   ): Unit = {
-    val formerOpt = lock.synchronized {
+    val notification = lock.synchronized {
       val former = state0.getOrElse(name, Encoded.Null)
       if (former == value && state0.contains(name)) None
       else {
@@ -166,11 +168,56 @@ abstract class Widget(final val manager: WidgetManager) {
             references.foreach(_.open())
             sendState(ListMap(name -> value), "update")
           }
-        Some((former, formerRefs))
+        changed(name, former, value, formerRefs)
       }
     }
-    for ((former, formerRefs) <- formerOpt)
-      notifyObservers(name, former, value, formerRefs)
+    notification.foreach(_())
+  }
+
+  /** Runs `f` holding the lock of the widgets of this manager, notifying the observers of the
+    * changes `f` makes to the state of this widget only once it's done
+    *
+    * The state of this widget can't change while `f` runs, other than via `f`, and observers see
+    * all the changes `f` makes at once.
+    */
+  private[widgets] final def atomically[T](f: => T): T = {
+    var notifications = Vector.empty[() => Unit]
+    try
+      lock.synchronized {
+        atomicDepth += 1
+        try f
+        finally {
+          atomicDepth -= 1
+          if (atomicDepth == 0) {
+            notifications = deferred
+            deferred = Vector.empty
+          }
+        }
+      }
+    finally notifications.foreach(_())
+  }
+
+  /** Notifies the observers of `name`, that may not be part of the state, of a change of something
+    * outside of the state of this widget
+    */
+  private[widgets] final def notifyKey(name: String): Unit =
+    lock.synchronized(changed(name, Encoded.Null, Encoded.Null, Nil)).foreach(_())
+
+  // must be called with lock held
+  // the returned notification is to be run once the lock is released, if any (else it's run
+  // at the end of the enclosing atomically call)
+  private def changed(
+    name: String,
+    former: Encoded,
+    value: Encoded,
+    formerRefs: Seq[Widget]
+  ): Option[() => Unit] = {
+    val notification = () => notifyObservers(name, former, value, formerRefs)
+    if (atomicDepth > 0) {
+      deferred = deferred :+ notification
+      None
+    }
+    else Some(notification)
   }
 
   /** Runs `f`, sending the changes it makes to the state of this widget in a single message
@@ -363,7 +410,7 @@ abstract class Widget(final val manager: WidgetManager) {
     }
 
   private def updateFromFrontend(update: ListMap[String, Encoded]): Unit = {
-    val changes = lock.synchronized {
+    val notifications = lock.synchronized {
       if (manager.echo) {
         val echoed = update.filter { case (name, _) => !noEcho.contains(name) }
         if (echoed.nonEmpty && opened && !closed)
@@ -378,12 +425,11 @@ abstract class Widget(final val manager: WidgetManager) {
             state0 = Widget.updated(state0, name, value)
             // widgets referenced by front-ends are open, and can be found via the manager
             references0 = references0 - name
-            Seq((name, former, value, formerRefs))
+            changed(name, former, value, formerRefs).toSeq
           }
       }
     }
-    for ((name, former, value, formerRefs) <- changes)
-      notifyObservers(name, former, value, formerRefs)
+    notifications.foreach(_())
   }
 
   /** Like in ipywidgets, the class of the widget, along with the fields of its state that don't

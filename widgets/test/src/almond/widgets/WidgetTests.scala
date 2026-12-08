@@ -349,6 +349,46 @@ object WidgetTests extends TestSuite {
       }
     }
 
+    test("selection option changes") {
+      withEnv { implicit env =>
+        val err      = new java.io.ByteArrayOutputStream
+        val previous = System.err
+        try {
+          System.setErr(new java.io.PrintStream(err, true, "UTF-8"))
+
+          val dropdown = Dropdown(options = Seq("a", "b", "c"), value = Some("c"))
+          val values   = new mutable.ListBuffer[(Option[String], Option[String])]
+          val labels   = new mutable.ListBuffer[(Option[String], Option[String])]
+          dropdown.value.observeChange((former, value) => values += former -> value)
+          dropdown.label.observeChange((former, label) => labels += former -> label)
+
+          // fewer options than the former index: observers see the new options and index at once
+          dropdown.setOptions(Seq("x"))
+          assert(values.toList == List(Some("c") -> Some("x")))
+          assert(labels.toList == List(Some("c") -> Some("x")))
+
+          // no intermediate value, where labels changed but not the index
+          dropdown.setOptions(Seq("y", "z"))
+          dropdown.value() = Some("z")
+          values.clear()
+          dropdown.setOptions(Seq("u", "v"))
+          assert(values.toList == List(Some("z") -> Some("u")))
+
+          // same labels and index, but different options
+          val numbers = Dropdown(options = Seq(1, 2), labels = Seq("first", "second"))
+          val seen    = new mutable.ListBuffer[(Option[Int], Option[Int])]
+          numbers.value.observeChange((former, value) => seen += former -> value)
+          numbers.setOptions(Seq(10, 20), labels = Seq("first", "second"))
+          assert(seen.toList == List(Some(1) -> Some(10)))
+          numbers.value() = Some(20)
+          assert(seen.toList == List(Some(1) -> Some(10), Some(10) -> Some(20)))
+        }
+        finally System.setErr(previous)
+        // no exception in callbacks
+        assert(err.size() == 0)
+      }
+    }
+
     test("containers") {
       withEnv { implicit env =>
         val a   = Label(value = "a")
