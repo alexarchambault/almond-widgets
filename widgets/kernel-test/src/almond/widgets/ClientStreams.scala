@@ -22,6 +22,7 @@ final case class ClientStreams(
   source: Stream[IO, (Channel, RawMessage)],
   sink: Pipe[IO, (Channel, RawMessage), Unit],
   // Left: from the kernel, Right: to the kernel
+  // (appended to by concurrent streams, synchronize on it to access it before they're done)
   generatedMessages: mutable.ListBuffer[Either[
     (Channel, Message[RawJson]),
     (Channel, Message[RawJson])
@@ -135,7 +136,7 @@ object ClientStreams {
             case Left(e) =>
               IO.raiseError(new Exception(s"Error decoding message: $e"))
             case Right(m0) =>
-              b += Left(c -> m0)
+              b.synchronized(b += Left(c -> m0))
 
               val extra = stopWhen(c, m0).flatMap {
                 case true =>
@@ -172,7 +173,7 @@ object ClientStreams {
               IO.raiseError(new Exception(s"Error decoding message: $e"))
             case Right(m0) =>
               IO {
-                b += Right(c -> m0)
+                b.synchronized(b += Right(c -> m0))
                 (c, m)
               }
           }
