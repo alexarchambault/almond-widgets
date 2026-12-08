@@ -826,6 +826,12 @@ object WidgetTests extends TestSuite {
         assert(dropdown.domClasses().isEmpty)
         assert(dropdown.state("_model_name") == str("DropdownModel"))
         assert(env.comm.take().map(_.state) == List(ujson.Obj("_dom_classes" -> ujson.Arr())))
+
+        // references set by front-ends aren't shown, like those set from the kernel
+        val layout = Layout().open()
+        env.comm.frontendMessage("dropdown-id", update("layout" -> ref(layout)))
+        assert(dropdown.layout() eq layout)
+        assert(dropdown.toString == "Dropdown(index=1)")
       }
     }
 

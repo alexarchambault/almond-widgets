@@ -446,6 +446,8 @@ abstract class Widget(final val manager: WidgetManager) {
           !name.startsWith("_") &&
           defaults.get(name).forall(_ != value) &&
           references0.getOrElse(name, Nil).isEmpty &&
+          // references set by front-ends, that aren't in references0
+          !Widget.hasReferences(value.json) &&
           value.buffers.isEmpty
       }
     }
@@ -497,6 +499,14 @@ object Widget {
   private def newId(): String =
     if (useRandomIds) UUID.randomUUID().toString.replace("-", "")
     else "%032x".format(idCounter.incrementAndGet())
+
+  private def hasReferences(json: ujson.Value): Boolean =
+    json match {
+      case ujson.Str(s)      => s.startsWith("IPY_MODEL_")
+      case ujson.Arr(values) => values.exists(hasReferences)
+      case obj: ujson.Obj    => obj.value.valuesIterator.exists(hasReferences)
+      case _                 => false
+    }
 
   private final class Observer(val f: (Encoded, Encoded) => Unit)
   private final class MessageHandler(val f: (ujson.Value, Seq[Array[Byte]]) => Unit)
