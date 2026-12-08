@@ -317,18 +317,27 @@ object UploadedFile {
 trait MediaCompanion[W] {
   protected def fromBytes(value: Array[Byte], format: String)(implicit manager: WidgetManager): W
 
-  /** Reads `path`, guessing the format from its extension */
+  /** Reads `path`, guessing the format from its extension
+    *
+    * The format is the subtype of the MIME type of the file (`png` for `image/png`), that
+    * front-ends use to show it.
+    */
   def fromFile(path: Path)(implicit manager: WidgetManager): W = {
-    val name = path.getFileName.toString
+    val name = Option(path.getFileName).fold("")(_.toString)
     val ext = name.lastIndexOf('.') match {
       case -1  => ""
       case idx => name.substring(idx + 1).toLowerCase(Locale.ROOT)
     }
     val format = ext match {
-      case "jpg" => "jpeg"
-      case "svg" => "svg+xml"
-      case "mp3" => "mpeg"
-      case other => other
+      case "jpg" | "jpe"         => "jpeg"
+      case "tif"                 => "tiff"
+      case "svg"                 => "svg+xml"
+      case "ico"                 => "x-icon"
+      case "mp3"                 => "mpeg"
+      case "oga" | "ogv" | "ogg" => "ogg"
+      case "m4a" | "m4v"         => "mp4"
+      case "mov"                 => "quicktime"
+      case other                 => other
     }
     fromBytes(Files.readAllBytes(path), format)
   }

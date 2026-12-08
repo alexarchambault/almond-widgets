@@ -522,6 +522,26 @@ object WidgetTests extends TestSuite {
         image.value() = null
         assert(image.value().isEmpty)
 
+        val dir = java.nio.file.Files.createTempDirectory("almond-widgets-test")
+        try {
+          def file(name: String): java.nio.file.Path =
+            java.nio.file.Files.write(dir.resolve(name), Array[Byte](1))
+          assert(Image.fromFile(file("a.PNG")).format() == "png")
+          assert(Image.fromFile(file("a.jpg")).format() == "jpeg")
+          assert(Image.fromFile(file("a.tif")).format() == "tiff")
+          assert(Audio.fromFile(file("a.m4a")).format() == "mp4")
+          assert(Video.fromFile(file("a.ogv")).format() == "ogg")
+          assert(Image.fromFile(file("a")).format() == "")
+          // not a file, but no NullPointerException
+          val root = dir.getRoot
+          val err  = scala.util.Try(Image.fromFile(root)).failed.toOption
+          assert(err.exists(_.isInstanceOf[java.io.IOException]))
+        }
+        finally {
+          java.nio.file.Files.list(dir).forEach(java.nio.file.Files.delete(_))
+          java.nio.file.Files.delete(dir)
+        }
+
         val url = Image.fromUrl("https://example.com/a.png")
         assert(url.format() == "url")
         assert(new String(url.value(), StandardCharsets.UTF_8) == "https://example.com/a.png")
