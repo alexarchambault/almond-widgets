@@ -58,7 +58,14 @@ object Codec {
     }
 
   implicit val double: Codec[Double] =
-    fromJson[Double](ujson.Num(_)) {
+    // non-finite values are sent as strings, like Python does (and like ujson renders them), and
+    // kept as such in the state of widgets, as ujson.Num(NaN) isn't equal to itself
+    fromJson[Double] { value =>
+      if (value.isNaN) ujson.Str("NaN")
+      else if (value == Double.PositiveInfinity) ujson.Str("Infinity")
+      else if (value == Double.NegativeInfinity) ujson.Str("-Infinity")
+      else ujson.Num(value)
+    } {
       case ujson.Num(value) => value
       // what Python sends for these
       case ujson.Str("NaN")       => Double.NaN

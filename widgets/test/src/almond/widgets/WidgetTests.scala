@@ -234,6 +234,38 @@ object WidgetTests extends TestSuite {
       }
     }
 
+    test("non-finite numbers") {
+      withEnv { implicit env =>
+        val slider = FloatSlider().open()
+        env.comm.take()
+        val seen = new mutable.ListBuffer[Double]
+        slider.value.observe(seen += _)
+
+        slider.value() = Double.NaN
+        slider.value() = Double.NaN
+        assert(slider.value().isNaN)
+        val sent = env.comm.take()
+        assert(sent.length == 1)
+        assert(sent.head.state == ujson.Obj("value" -> str("NaN")))
+        assert(seen.length == 1)
+
+        slider.value() = Double.PositiveInfinity
+        env.comm.take()
+        // what front-ends send back
+        env.comm.frontendMessage(slider.id, update("value" -> str("Infinity")))
+        assert(slider.value() == Double.PositiveInfinity)
+        assert(seen.length == 2)
+        slider.value() = Double.NegativeInfinity
+        assert(slider.stateValue("value").json == str("-Infinity"))
+
+        val a = FloatText()
+        val b = FloatText()
+        link(a.value, b.value)
+        a.value() = Double.NaN
+        assert(b.value().isNaN)
+      }
+    }
+
     test("manager from comm handler") {
       val comm                              = new TestCommHandler
       implicit val commHandler: CommHandler = comm
