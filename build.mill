@@ -146,12 +146,16 @@ trait WidgetsScalaModule extends ScalaModule {
 
 /** The version we publish: the one of the "v*" tag of the current commit if there is one, else a
   * snapshot of the version following the latest tag
+  *
+  * Set BUILD_SNAPSHOT to true to get a snapshot even if the current commit has a tag (when it's
+  * pushed to a branch along with its tag, say).
   */
 def buildVersion: T[String] = Task.Input {
   def git(args: String*) =
     os.proc("git", args).call(stderr = os.Pipe, check = false)
-  val exactTag = git("describe", "--exact-match", "--tags", "--match", "v*", "HEAD")
-  if (exactTag.exitCode == 0)
+  val forceSnapshot = Task.env.get("BUILD_SNAPSHOT").exists(v => v == "1" || v == "true")
+  val exactTag      = git("describe", "--exact-match", "--tags", "--match", "v*", "HEAD")
+  if (exactTag.exitCode == 0 && !forceSnapshot)
     exactTag.out.trim().stripPrefix("v")
   else {
     val latestTag = git("describe", "--abbrev=0", "--tags", "--match", "v*")
@@ -160,7 +164,11 @@ def buildVersion: T[String] = Task.Input {
       val fields = latest.split('.').take(3)
       val last   = fields.last.takeWhile(_.isDigit)
       assert(last.nonEmpty, s"Expected the latest tag ($latest) to end with a number")
-      fields.update(fields.length - 1, (last.toInt + 1).toString)
+      // the version following 1.2.3 is 1.2.4, but the one following 1.2.3-RC1 is 1.2.3
+      val next =
+        if (last.length < fields.last.length) last
+        else (last.toInt + 1).toString
+      fields.update(fields.length - 1, next)
       fields.mkString(".") + "-SNAPSHOT"
     }
     else
