@@ -644,6 +644,33 @@ object WidgetTests extends TestSuite {
       }
     }
 
+    test("clear output") {
+      withEnv { implicit env =>
+        val out = Output().open()
+        out.appendStdout("a")
+        env.comm.take()
+        // former outputs stay until new ones replace them
+        out.clearOutput(wait = true)
+        assert(env.comm.take().isEmpty)
+        out.appendStdout("b")
+        out.appendStdout("c")
+        assert(out.outputs().map(_("text")) == Seq(str("bc")))
+        assert(env.comm.take().length == 2)
+
+        out.outputHandler.clearOutput(waitForNewOutput = true)
+        assert(out.outputs().nonEmpty)
+        out.clearPendingOutput()
+        assert(out.outputs().isEmpty)
+
+        out.appendStdout("d")
+        out.clearOutput(wait = true)
+        out.clearOutput()
+        assert(out.outputs().isEmpty)
+        out.appendStdout("e")
+        assert(out.outputs().map(_("text")) == Seq(str("e")))
+      }
+    }
+
     test("concurrent outputs") {
       withEnv { implicit env =>
         val out = Output().open()

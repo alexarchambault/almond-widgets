@@ -45,11 +45,20 @@ trait ButtonExtras { self: Button =>
   */
 trait OutputExtras { self: Output =>
 
+  // whether to clear the outputs before appending the next one, see clearOutput
+  // (only accessed in atomically blocks)
+  private var clearPending = false
+
   // atomically, so that outputs appended concurrently by other threads aren't lost
   private def appendOutput(output: ujson.Obj): Unit =
     atomically {
       // outputs() gives us copies, that we can change
-      val outputs0 = outputs()
+      val outputs0 =
+        if (clearPending) {
+          clearPending = false
+          Nil
+        }
+        else outputs()
       // merging consecutive stream outputs of the same stream, like the Jupyter UIs do
       // (only when both texts are strings, the text of stream outputs can also be an array of
       // lines in outputs set by users)
@@ -124,9 +133,25 @@ trait OutputExtras { self: Output =>
     )
   }
 
-  /** Clears the outputs of this widget */
-  final def clearOutput(): Unit =
-    outputs() = Nil
+  /** Clears the outputs of this widget
+    *
+    * @param wait
+    *   whether to only clear the outputs when the next output gets appended, so that the current
+    *   outputs stay visible until new ones replace them (like `clear_output(wait=True)` in Python)
+    */
+  final def clearOutput(wait: Boolean = false): Unit =
+    atomically {
+      clearPending = wait
+      if (!wait)
+        outputs() = Nil
+    }
+
+  /** Clears the outputs of this widget if a call to `clearOutput(wait = true)` is still pending */
+  private[widgets] final def clearPendingOutput(): Unit =
+    atomically {
+      if (clearPending)
+        clearOutput()
+    }
 
   /** An [[OutputHandler]] sending what it's given to this widget
     *
@@ -140,7 +165,7 @@ trait OutputExtras { self: Output =>
       def stdout(s: String): Unit                      = appendStdout(s)
       def stderr(s: String): Unit                      = appendStderr(s)
       def display(displayData: DisplayData): Unit      = appendDisplayData(displayData)
-      def clearOutput(waitForNewOutput: Boolean): Unit = self.clearOutput()
+      def clearOutput(waitForNewOutput: Boolean): Unit = self.clearOutput(waitForNewOutput)
       def updateDisplay(displayData: DisplayData): Unit =
         throw new UnsupportedOperationException("Updating displays in output widgets")
       def addPayload(payload: String): Unit = ()
