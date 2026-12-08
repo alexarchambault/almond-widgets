@@ -51,7 +51,10 @@ abstract class Widget(final val manager: WidgetManager) {
   /** Identifier of this widget, that's also the id of its comm */
   final def id: String = id0
 
-  private val lock = new Object
+  // shared by all the widgets of a manager: opening a widget, or changing a field referencing other
+  // widgets, opens these while holding the lock, which could deadlock with per-widget locks
+  // (widgets opening each other from different threads)
+  private val lock = manager.lock
 
   private var state0      = ListMap.empty[String, Encoded]
   private var defaults    = Map.empty[String, Encoded]
@@ -213,14 +216,23 @@ abstract class Widget(final val manager: WidgetManager) {
   final def open(): this.type = {
     lock.synchronized {
       if (!opened && !closed) {
+        // set before opening the widgets we reference, in case they reference us back
         opened = true
-        references0.valuesIterator.flatten.foreach(_.open())
-        val (state0, paths, buffers) = Encoded.toMessage(encodedState)
-        manager.openComm(
-          this,
-          ujson.Obj("state" -> state0, "buffer_paths" -> paths),
-          buffers
-        )
+        try {
+          references0.valuesIterator.flatten.foreach(_.open())
+          val (state0, paths, buffers) = Encoded.toMessage(encodedState)
+          manager.openComm(
+            this,
+            ujson.Obj("state" -> state0, "buffer_paths" -> paths),
+            buffers
+          )
+        }
+        catch {
+          case NonFatal(e) =>
+            // not open in the front-end, let a later call try again
+            opened = false
+            throw e
+        }
       }
     }
     this

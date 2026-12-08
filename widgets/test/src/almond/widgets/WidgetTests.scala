@@ -47,6 +47,11 @@ object WidgetTests extends TestSuite {
       "buffer_paths" -> ujson.Arr()
     )
 
+  private def thread(f: => Unit): Thread =
+    new Thread {
+      override def run(): Unit = f
+    }
+
   val tests = Tests {
 
     test("encoded") {
@@ -132,6 +137,46 @@ object WidgetTests extends TestSuite {
         slider.value() = 6
         assert(slider.toString == "IntSlider(description=\"n\", max=10, value=6)")
         assert(Label().toString == "Label()")
+      }
+    }
+
+    test("open failures") {
+      withEnv { implicit env =>
+        val label = Label()
+        env.comm.failOpens = true
+        assert(scala.util.Try(label.open()).isFailure)
+        assert(!label.isOpen)
+        assert(!label.layout().isOpen)
+        assert(env.manager.widgets.isEmpty)
+        // opening again works once the comm handler accepts it
+        env.comm.failOpens = false
+        label.open()
+        assert(label.isOpen)
+        val opened = env.comm.take().map(_.id)
+        assert(opened.toSet == Set(label.layout().id, label.style().id, label.id))
+        assert(opened.last == label.id)
+      }
+    }
+
+    test("concurrent opens") {
+      withEnv { implicit env =>
+        // two threads opening widgets that reference each other, in opposite orders
+        for (_ <- 1 to 200) {
+          val a     = VBox()
+          val b     = VBox().open()
+          val start = new java.util.concurrent.CountDownLatch(1)
+          a.children() = Seq(b)
+          val threads = Seq(
+            thread { start.await(); a.open() },
+            thread { start.await(); b.children() = Seq(a) }
+          )
+          threads.foreach(_.setDaemon(true))
+          threads.foreach(_.start())
+          start.countDown()
+          threads.foreach(_.join(10000L))
+          assert(threads.forall(!_.isAlive))
+          assert(a.isOpen)
+        }
       }
     }
 
