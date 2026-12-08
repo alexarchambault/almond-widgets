@@ -71,8 +71,13 @@ package object widgets {
   private def interactive(controls: Seq[ValueWidget[_]])(run: () => Any): VBox = {
     implicit val manager: WidgetManager = controls.head.manager
     val out                             = Output()
-    def update(): Unit = {
-      out.clearOutput()
+    val lock                            = new Object
+    // one run at a time, so that the outputs of concurrent runs (controls changed from different
+    // threads) don't get mixed
+    def update(): Unit = lock.synchronized {
+      // like ipywidgets, keeping the former outputs until new ones replace them, rather than
+      // blanking the output while f runs
+      out.clearOutput(wait = true)
       out.capture {
         run() match {
           case ()               =>
@@ -80,6 +85,8 @@ package object widgets {
           case other            => out.appendStdout(String.valueOf(other) + "\n")
         }
       }
+      // if nothing was output
+      out.clearPendingOutput()
     }
     for (control <- controls)
       control.value.observe(_ => update())

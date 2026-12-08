@@ -725,8 +725,23 @@ object WidgetTests extends TestSuite {
         def text() =
           out.outputs().map(_.obj.get("text"))
         assert(text() == Seq(Some(str("6\n"))))
+        box.open()
+        env.comm.take()
         slider.value() = 4
         assert(text() == Seq(Some(str("8\n"))))
+        // the output isn't blanked before the new one gets sent
+        val outputUpdates = env.comm.take().filter(_.id == out.id)
+        assert(outputUpdates.map(_.state("outputs").arr.length) == List(1))
+
+        // nothing output
+        val checkbox = Checkbox()
+        val box0     = interact(checkbox)(b => if (b) "yes" else ())
+        val out0     = box0.children().last.asInstanceOf[Output]
+        assert(out0.outputs().isEmpty)
+        checkbox.value() = true
+        assert(out0.outputs().length == 1)
+        checkbox.value() = false
+        assert(out0.outputs().isEmpty)
       }
     }
 
