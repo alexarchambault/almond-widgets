@@ -764,6 +764,33 @@ object WidgetTests extends TestSuite {
         val generic = env.manager.widget("other-id").get.asInstanceOf[GenericWidget]
         assert(generic.modelName == "CustomModel")
         assert(generic.field[Int]("count").apply() == 2)
+
+        // fields starting with "_" are part of the state, but not the model identity
+        env.comm.frontendOpen(
+          WidgetManager.targetName,
+          "dropdown-id",
+          ujson.Obj(
+            "state" -> ujson.Obj(
+              "_model_module"   -> str("@jupyter-widgets/controls"),
+              "_model_name"     -> str("DropdownModel"),
+              "_dom_classes"    -> ujson.Arr(str("c")),
+              "_options_labels" -> ujson.Arr(str("a"), str("b")),
+              "index"           -> num(1)
+            )
+          )
+        )
+        val dropdown = env.manager.widget("dropdown-id").get.asInstanceOf[Dropdown[Any]]
+        assert(dropdown.domClasses() == Seq("c"))
+        assert(dropdown.labels == Seq("a", "b"))
+        assert(dropdown.label() == Some("b"))
+        env.comm.take()
+        env.comm.frontendMessage(
+          "dropdown-id",
+          update("_model_name" -> str("OtherModel"), "_dom_classes" -> ujson.Arr())
+        )
+        assert(dropdown.domClasses().isEmpty)
+        assert(dropdown.state("_model_name") == str("DropdownModel"))
+        assert(env.comm.take().map(_.state) == List(ujson.Obj("_dom_classes" -> ujson.Arr())))
       }
     }
 

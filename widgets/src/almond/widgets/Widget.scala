@@ -365,7 +365,9 @@ abstract class Widget(final val manager: WidgetManager) {
     lock.synchronized {
       id0 = commId
       opened = true
-      for (name <- state.fieldNames if !name.startsWith("_"))
+      // the model identity is given by the class of this widget, the rest is part of the state,
+      // even fields starting with "_" (_dom_classes, _options_labels, …)
+      for (name <- state.fieldNames if !Widget.identityKeys(name))
         state0 = Widget.updated(state0, name, state.field(name))
     }
   }
@@ -387,7 +389,9 @@ abstract class Widget(final val manager: WidgetManager) {
             obj.value.get("state") match {
               case Some(state: ujson.Obj) =>
                 val update = Encoded.fromMessage(state, paths, buffers)
-                updateFromFrontend(ListMap(update.fieldNames.map(n => n -> update.field(n)): _*))
+                // the model identity is given by the class of this widget, it can't change
+                val fields = update.fieldNames.filter(!Widget.identityKeys(_))
+                updateFromFrontend(ListMap(fields.map(n => n -> update.field(n)): _*))
               case _ =>
             }
           case Some(ujson.Str("request_state")) =>
@@ -460,6 +464,16 @@ abstract class Widget(final val manager: WidgetManager) {
 }
 
 object Widget {
+
+  /** Fields of the state giving the model of a widget, that are not properties */
+  private[widgets] val identityKeys = Set(
+    "_model_name",
+    "_model_module",
+    "_model_module_version",
+    "_view_name",
+    "_view_module",
+    "_view_module_version"
+  )
 
   // ListMap#updated keeps the position of existing keys in Scala 2.13 and 3, but moves them
   // last in Scala 2.12: this keeps the order of the state (that of the property declarations)
