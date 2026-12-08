@@ -66,9 +66,8 @@ trait Widgets extends CrossScalaModule with WidgetsScalaModule with PublishModul
   // Like almond, we don't publish any documentation, just empty doc JARs
   def docJar = Task {
     val dest = Task.dest / "empty.jar"
-    val zos  = new java.util.zip.ZipOutputStream(os.write.outputStream(dest))
-    zos.finish()
-    zos.close()
+    // closing it writes the end of the (empty) archive
+    new java.util.zip.ZipOutputStream(os.write.outputStream(dest)).close()
     PathRef(dest)
   }
 
