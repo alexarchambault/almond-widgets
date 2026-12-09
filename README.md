@@ -38,16 +38,10 @@ Interactive [Jupyter widgets](https://ipywidgets.readthedocs.io) for the [Almond
 
 ### Loading the library
 
-Add `sh.almond::widgets:0.1.0` in a notebook cell using Scala CLI directives:
+Load `sh.almond::widgets:0.1.0` in a notebook cell:
 
 ```scala
 //> using dep sh.almond::widgets:0.1.0
-```
-
-or Ammonite's `import $ivy` syntax:
-
-```scala
-import $ivy.`sh.almond::widgets:0.1.0`
 ```
 
 > [!NOTE]
