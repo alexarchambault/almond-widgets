@@ -45,23 +45,23 @@ jobs:
     concurrency:
       group: sonatype-central-publish-${{ github.repository }}
       cancel-in-progress: false
+    # On branches, publish snapshots, even if the current commit has a tag (see buildVersion in
+    # build.mill)
+    env:
+      BUILD_SNAPSHOT: ${{ !startsWith(github.ref, 'refs/tags/') }}
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
     - uses: coursier/cache-action@v8.2.0
     # On tags, the bundle is uploaded and validated on Sonatype Central, but has to be published
-    # manually from https://central.sonatype.com/publishing/deployments. On branches, we delete
-    # the tags of the current commit, so that we publish a snapshot (see buildVersion in
-    # build.mill).
+    # manually from https://central.sonatype.com/publishing/deployments. On branches, we publish
+    # snapshots.
     - name: Publish to Sonatype Central
       run: |
         if [[ "$GITHUB_REF" == refs/tags/* ]]; then
           ./mill -i mill.scalalib.SonatypeCentralPublishModule/ --bundleName "almond-widgets-${GITHUB_REF#refs/tags/v}" --shouldRelease false
         else
-          for tag in $(git tag --points-at HEAD); do
-            git tag -d "$tag"
-          done
           ./mill -i mill.scalalib.SonatypeCentralPublishModule/
         fi
       shell: bash

@@ -47,6 +47,11 @@ object WidgetTests extends TestSuite {
       "buffer_paths" -> ujson.Arr()
     )
 
+  private def thread(f: => Unit): Thread =
+    new Thread {
+      override def run(): Unit = f
+    }
+
   val tests = Tests {
 
     test("encoded") {
@@ -80,6 +85,25 @@ object WidgetTests extends TestSuite {
       val restored = Encoded.fromMessage(json, paths.value.toSeq, buffers)
       assert(restored.field("x") == value.field("x"))
       assert(restored.field("y") == value.field("y"))
+      // the order of buffers doesn't matter
+      assert(restored == value.copy(buffers = value.buffers.reverse))
+      assert(restored.hashCode == value.copy(buffers = value.buffers.reverse).hashCode)
+
+      // binary values in arrays are null, whatever the front-end puts there
+      val inArray = Encoded.fromMessage(
+        ujson.Arr(str("placeholder"), num(1)),
+        Seq(ujson.Arr(num(0))),
+        Seq(a)
+      )
+      assert(inArray == Encoded.arr(Seq(Encoded.bytes(a), Encoded(num(1)))))
+
+      // invalid indices in paths
+      for (invalid <- Seq(num(-1), num(1.5), num(Double.PositiveInfinity), num(1e10)))
+        assert(Encoded.PathElem.fromJson(invalid).isEmpty)
+
+      // last values of duplicated keys win, along with their binary values
+      val duplicated = Encoded.obj("k" -> Encoded.bytes(a), "k" -> Encoded(str("v")))
+      assert(duplicated == Encoded(ujson.Obj("k" -> str("v"))))
     }
 
     test("lazy open") {
@@ -132,6 +156,53 @@ object WidgetTests extends TestSuite {
         slider.value() = 6
         assert(slider.toString == "IntSlider(description=\"n\", max=10, value=6)")
         assert(Label().toString == "Label()")
+
+        // properties whose value can't be decoded
+        val generic = new GenericWidget("M", "m", "*", None, "m", "*")
+        assert(generic.field[Int]("count").toString.startsWith("StateProp(count, <error: "))
+        val slider0 = IntSlider()
+        slider0.setStateValue("value", Encoded(str("nope")))
+        assert(slider0.value.toString.startsWith("StateProp(value, <error: "))
+      }
+    }
+
+    test("open failures") {
+      withEnv { implicit env =>
+        val label = Label()
+        env.comm.failOpens = true
+        assert(scala.util.Try(label.open()).isFailure)
+        assert(!label.isOpen)
+        assert(!label.layout().isOpen)
+        assert(env.manager.widgets.isEmpty)
+        // opening again works once the comm handler accepts it
+        env.comm.failOpens = false
+        label.open()
+        assert(label.isOpen)
+        val opened = env.comm.take().map(_.id)
+        assert(opened.toSet == Set(label.layout().id, label.style().id, label.id))
+        assert(opened.last == label.id)
+      }
+    }
+
+    test("concurrent opens") {
+      withEnv { implicit env =>
+        // two threads opening widgets that reference each other, in opposite orders
+        for (_ <- 1 to 200) {
+          val a     = VBox()
+          val b     = VBox().open()
+          val start = new java.util.concurrent.CountDownLatch(1)
+          a.children() = Seq(b)
+          val threads = Seq(
+            thread { start.await(); a.open() },
+            thread { start.await(); b.children() = Seq(a) }
+          )
+          threads.foreach(_.setDaemon(true))
+          threads.foreach(_.start())
+          start.countDown()
+          threads.foreach(_.join(10000L))
+          assert(threads.forall(!_.isAlive))
+          assert(a.isOpen)
+        }
       }
     }
 
@@ -186,6 +257,38 @@ object WidgetTests extends TestSuite {
         assert(full.map(_.method) == List(Some("update")))
         assert(full.head.state.value.get("value") == Some(num(3)))
         assert(full.head.state.value.get("_model_name") == Some(str("FloatSliderModel")))
+      }
+    }
+
+    test("non-finite numbers") {
+      withEnv { implicit env =>
+        val slider = FloatSlider().open()
+        env.comm.take()
+        val seen = new mutable.ListBuffer[Double]
+        slider.value.observe(seen += _)
+
+        slider.value() = Double.NaN
+        slider.value() = Double.NaN
+        assert(slider.value().isNaN)
+        val sent = env.comm.take()
+        assert(sent.length == 1)
+        assert(sent.head.state == ujson.Obj("value" -> str("NaN")))
+        assert(seen.length == 1)
+
+        slider.value() = Double.PositiveInfinity
+        env.comm.take()
+        // what front-ends send back
+        env.comm.frontendMessage(slider.id, update("value" -> str("Infinity")))
+        assert(slider.value() == Double.PositiveInfinity)
+        assert(seen.length == 2)
+        slider.value() = Double.NegativeInfinity
+        assert(slider.stateValue("value").json == str("-Infinity"))
+
+        val a = FloatText()
+        val b = FloatText()
+        link(a.value, b.value)
+        a.value() = Double.NaN
+        assert(b.value().isNaN)
       }
     }
 
@@ -301,6 +404,51 @@ object WidgetTests extends TestSuite {
 
         val slider = SelectionSlider(options = Seq("x", "y"))
         assert(slider.value() == "x")
+        // selection sliders always have a value selected, so they need options
+        assert(scala.util.Try(SelectionSlider(options = Seq.empty[String])).isFailure)
+        assert(scala.util.Try(SelectionRangeSlider(options = Seq.empty[String])).isFailure)
+        assert(scala.util.Try(slider.setOptions(Nil)).isFailure)
+        assert(slider.value() == "x")
+      }
+    }
+
+    test("selection option changes") {
+      withEnv { implicit env =>
+        val err      = new java.io.ByteArrayOutputStream
+        val previous = System.err
+        try {
+          System.setErr(new java.io.PrintStream(err, true, "UTF-8"))
+
+          val dropdown = Dropdown(options = Seq("a", "b", "c"), value = Some("c"))
+          val values   = new mutable.ListBuffer[(Option[String], Option[String])]
+          val labels   = new mutable.ListBuffer[(Option[String], Option[String])]
+          dropdown.value.observeChange((former, value) => values += former -> value)
+          dropdown.label.observeChange((former, label) => labels += former -> label)
+
+          // fewer options than the former index: observers see the new options and index at once
+          dropdown.setOptions(Seq("x"))
+          assert(values.toList == List(Some("c") -> Some("x")))
+          assert(labels.toList == List(Some("c") -> Some("x")))
+
+          // no intermediate value, where labels changed but not the index
+          dropdown.setOptions(Seq("y", "z"))
+          dropdown.value() = Some("z")
+          values.clear()
+          dropdown.setOptions(Seq("u", "v"))
+          assert(values.toList == List(Some("z") -> Some("u")))
+
+          // same labels and index, but different options
+          val numbers = Dropdown(options = Seq(1, 2), labels = Seq("first", "second"))
+          val seen    = new mutable.ListBuffer[(Option[Int], Option[Int])]
+          numbers.value.observeChange((former, value) => seen += former -> value)
+          numbers.setOptions(Seq(10, 20), labels = Seq("first", "second"))
+          assert(seen.toList == List(Some(1) -> Some(10)))
+          numbers.value() = Some(20)
+          assert(seen.toList == List(Some(1) -> Some(10), Some(10) -> Some(20)))
+        }
+        finally System.setErr(previous)
+        // no exception in callbacks
+        assert(err.size() == 0)
       }
     }
 
@@ -360,6 +508,40 @@ object WidgetTests extends TestSuite {
         assert(sent.head.bufferPaths == ujson.Arr(ujson.Arr(str("value"))))
         assert(sent.head.buffers.map(_.toSeq) == Seq(Seq[Byte](5)))
 
+        // arrays are copied, changing them doesn't change the state
+        val array = Array[Byte](6, 7)
+        image.value() = array
+        env.comm.take()
+        array(0) = 8
+        assert(image.value().toSeq == Seq[Byte](6, 7))
+        image.value() = array
+        assert(env.comm.take().length == 1)
+        image.value()(0) = 9
+        assert(image.value().toSeq == Seq[Byte](8, 7))
+
+        image.value() = null
+        assert(image.value().isEmpty)
+
+        val dir = java.nio.file.Files.createTempDirectory("almond-widgets-test")
+        try {
+          def file(name: String): java.nio.file.Path =
+            java.nio.file.Files.write(dir.resolve(name), Array[Byte](1))
+          assert(Image.fromFile(file("a.PNG")).format() == "png")
+          assert(Image.fromFile(file("a.jpg")).format() == "jpeg")
+          assert(Image.fromFile(file("a.tif")).format() == "tiff")
+          assert(Audio.fromFile(file("a.m4a")).format() == "mp4")
+          assert(Video.fromFile(file("a.ogv")).format() == "ogg")
+          assert(Image.fromFile(file("a")).format() == "")
+          // not a file, but no NullPointerException
+          val root = dir.getRoot
+          val err  = scala.util.Try(Image.fromFile(root)).failed.toOption
+          assert(err.exists(_.isInstanceOf[java.io.IOException]))
+        }
+        finally {
+          java.nio.file.Files.list(dir).forEach(java.nio.file.Files.delete(_))
+          java.nio.file.Files.delete(dir)
+        }
+
         val url = Image.fromUrl("https://example.com/a.png")
         assert(url.format() == "url")
         assert(new String(url.value(), StandardCharsets.UTF_8) == "https://example.com/a.png")
@@ -398,6 +580,27 @@ object WidgetTests extends TestSuite {
         assert(files.length == 1)
         // file contents aren't echoed
         assert(env.comm.take().isEmpty)
+
+        assert(
+          value.head == UploadedFile(
+            "hello.txt",
+            "text/plain",
+            5L,
+            "hello".getBytes(StandardCharsets.UTF_8),
+            Instant.ofEpochMilli(1700000000000L)
+          )
+        )
+
+        // null fields are like missing ones
+        val nulls = UploadedFile.codec.decode(
+          Encoded(ujson.Obj(
+            "name"          -> str("a"),
+            "size"          -> ujson.Null,
+            "last_modified" -> ujson.Null
+          ))
+        )
+        assert(nulls.size == 0L)
+        assert(nulls.lastModified == Instant.EPOCH)
       }
     }
 
@@ -446,6 +649,86 @@ object WidgetTests extends TestSuite {
         // outputs() gives copies of the outputs
         outputs0.head("output_type") = str("changed")
         assert(out.outputs().head("output_type") == str("display_data"))
+
+        // stream outputs whose text is an array of lines aren't merged with new ones
+        val lines = ujson.Obj(
+          "output_type" -> str("stream"),
+          "name"        -> str("stdout"),
+          "text"        -> ujson.Arr(str("a\n"), str("b\n"))
+        )
+        out.outputs() = Seq(lines)
+        out.appendStdout("c\n")
+        assert(
+          out.outputs() == Seq(
+            lines,
+            ujson.Obj(
+              "output_type" -> str("stream"),
+              "name"        -> str("stdout"),
+              "text"        -> str("c\n")
+            )
+          )
+        )
+      }
+    }
+
+    test("output bytes") {
+      withEnv { implicit env =>
+        val out   = Output()
+        val bytes = "h\u00e9\u20ac\ud83d\ude00\n".getBytes(StandardCharsets.UTF_8)
+        out.capture {
+          // writing byte by byte, flushing each time, splits the UTF-8 sequences of characters
+          for (b <- bytes) {
+            Console.out.write(Array(b))
+            Console.out.flush()
+          }
+          // incomplete sequence at the end
+          Console.out.write(Array(bytes(1)))
+        }
+        assert(out.outputs().map(_("text")) == Seq(str("h\u00e9\u20ac\ud83d\ude00\n\ufffd")))
+      }
+    }
+
+    test("clear output") {
+      withEnv { implicit env =>
+        val out = Output().open()
+        out.appendStdout("a")
+        env.comm.take()
+        // former outputs stay until new ones replace them
+        out.clearOutput(wait = true)
+        assert(env.comm.take().isEmpty)
+        out.appendStdout("b")
+        out.appendStdout("c")
+        assert(out.outputs().map(_("text")) == Seq(str("bc")))
+        assert(env.comm.take().length == 2)
+
+        out.outputHandler.clearOutput(waitForNewOutput = true)
+        assert(out.outputs().nonEmpty)
+        out.clearPendingOutput()
+        assert(out.outputs().isEmpty)
+
+        out.appendStdout("d")
+        out.clearOutput(wait = true)
+        out.clearOutput()
+        assert(out.outputs().isEmpty)
+        out.appendStdout("e")
+        assert(out.outputs().map(_("text")) == Seq(str("e")))
+      }
+    }
+
+    test("concurrent outputs") {
+      withEnv { implicit env =>
+        val out = Output().open()
+        val threads = (1 to 4).map { n =>
+          thread {
+            for (_ <- 1 to 100)
+              if (n % 2 == 0) out.appendStdout("o") else out.appendStderr("e")
+          }
+        }
+        threads.foreach(_.start())
+        threads.foreach(_.join())
+        val texts = out.outputs().map(o => o("text").str)
+        assert(texts.mkString.length == 400)
+        assert(texts.mkString.count(_ == 'o') == 200)
       }
     }
 
@@ -486,8 +769,23 @@ object WidgetTests extends TestSuite {
         def text() =
           out.outputs().map(_.obj.get("text"))
         assert(text() == Seq(Some(str("6\n"))))
+        box.open()
+        env.comm.take()
         slider.value() = 4
         assert(text() == Seq(Some(str("8\n"))))
+        // the output isn't blanked before the new one gets sent
+        val outputUpdates = env.comm.take().filter(_.id == out.id)
+        assert(outputUpdates.map(_.state("outputs").arr.length) == List(1))
+
+        // nothing output
+        val checkbox = Checkbox()
+        val box0     = interact(checkbox)(b => if (b) "yes" else ())
+        val out0     = box0.children().last.asInstanceOf[Output]
+        assert(out0.outputs().isEmpty)
+        checkbox.value() = true
+        assert(out0.outputs().length == 1)
+        checkbox.value() = false
+        assert(out0.outputs().isEmpty)
       }
     }
 
@@ -522,6 +820,38 @@ object WidgetTests extends TestSuite {
         assert(time.step() == Some(60.0))
         time.step() = None
         assert(time.stateValue("step").json == str("any"))
+      }
+    }
+
+    test("codecs") {
+      def fails[T](codec: Codec[T], json: ujson.Value): Boolean =
+        scala.util.Try(codec.decode(Encoded(json))) match {
+          case scala.util.Failure(_: IllegalArgumentException) => true
+          case _                                               => false
+        }
+      assert(Codec.int.decode(Encoded(num(2.6))) == 3)
+      assert(Codec.int.decode(Encoded(num(Int.MaxValue))) == Int.MaxValue)
+      assert(Codec.int.decode(Encoded(num(Int.MinValue))) == Int.MinValue)
+      for (invalid <- Seq(3e9, -3e9, Double.NaN, Double.PositiveInfinity))
+        assert(fails(Codec.int, num(invalid)))
+      assert(Codec.long.decode(Encoded(num(3e9))) == 3000000000L)
+      assert(fails(Codec.long, num(Double.PositiveInfinity)))
+      assert(fails(Codec.long, num(Double.NaN)))
+
+      def date(fields: (String, ujson.Value)*) = ujson.Obj.from(fields)
+      assert(fails(Codec.localDate, date()))
+      assert(fails(Codec.localDate, date("month" -> num(0), "date" -> num(1))))
+      assert(fails(
+        Codec.localDate,
+        date("year" -> num(2020), "month" -> num(12), "date" -> num(1))
+      ))
+      assert(fails(Codec.localTime, date("hours" -> num(25))))
+      assert(fails(Codec.localTime, date("hours" -> num(1), "milliseconds" -> num(5000))))
+      assert(Codec.localTime.decode(Encoded(date("hours" -> num(1)))) == LocalTime.of(1, 0))
+
+      withEnv { implicit env =>
+        val w = Label()
+        assert(Codec.orAny(Codec.widget[Label]).references(Some(w)) == Seq(w))
       }
     }
 
@@ -606,6 +936,39 @@ object WidgetTests extends TestSuite {
         val generic = env.manager.widget("other-id").get.asInstanceOf[GenericWidget]
         assert(generic.modelName == "CustomModel")
         assert(generic.field[Int]("count").apply() == 2)
+
+        // fields starting with "_" are part of the state, but not the model identity
+        env.comm.frontendOpen(
+          WidgetManager.targetName,
+          "dropdown-id",
+          ujson.Obj(
+            "state" -> ujson.Obj(
+              "_model_module"   -> str("@jupyter-widgets/controls"),
+              "_model_name"     -> str("DropdownModel"),
+              "_dom_classes"    -> ujson.Arr(str("c")),
+              "_options_labels" -> ujson.Arr(str("a"), str("b")),
+              "index"           -> num(1)
+            )
+          )
+        )
+        val dropdown = env.manager.widget("dropdown-id").get.asInstanceOf[Dropdown[Any]]
+        assert(dropdown.domClasses() == Seq("c"))
+        assert(dropdown.labels == Seq("a", "b"))
+        assert(dropdown.label() == Some("b"))
+        env.comm.take()
+        env.comm.frontendMessage(
+          "dropdown-id",
+          update("_model_name" -> str("OtherModel"), "_dom_classes" -> ujson.Arr())
+        )
+        assert(dropdown.domClasses().isEmpty)
+        assert(dropdown.state("_model_name") == str("DropdownModel"))
+        assert(env.comm.take().map(_.state) == List(ujson.Obj("_dom_classes" -> ujson.Arr())))
+
+        // references set by front-ends aren't shown, like those set from the kernel
+        val layout = Layout().open()
+        env.comm.frontendMessage("dropdown-id", update("layout" -> ref(layout)))
+        assert(dropdown.layout() eq layout)
+        assert(dropdown.toString == "Dropdown(index=1)")
       }
     }
 

@@ -15,6 +15,9 @@ final class TestCommHandler extends CommHandler {
   val ids     = new mutable.HashMap[String, CommTarget]
   val sent    = new mutable.ListBuffer[Sent]
 
+  /** Whether opening comms should fail, like when the kernel is shutting down */
+  @volatile var failOpens = false
+
   def registerCommTarget(name: String, target: CommTarget): Unit =
     synchronized(targets(name) = target)
   def unregisterCommTarget(name: String): Unit =
@@ -39,6 +42,8 @@ final class TestCommHandler extends CommHandler {
     buffers: Seq[Array[Byte]]
   ): Unit = {
     assert(targetName == WidgetManager.targetName)
+    if (failOpens)
+      throw new Exception(s"Failing to open comm $id")
     synchronized(sent += Sent(
       "open",
       id,

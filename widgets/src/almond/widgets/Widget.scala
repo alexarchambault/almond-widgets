@@ -51,7 +51,10 @@ abstract class Widget(final val manager: WidgetManager) {
   /** Identifier of this widget, that's also the id of its comm */
   final def id: String = id0
 
-  private val lock = new Object
+  // shared by all the widgets of a manager: opening a widget, or changing a field referencing other
+  // widgets, opens these while holding the lock, which could deadlock with per-widget locks
+  // (widgets opening each other from different threads)
+  private val lock = manager.lock
 
   private var state0      = ListMap.empty[String, Encoded]
   private var defaults    = Map.empty[String, Encoded]
@@ -63,6 +66,8 @@ abstract class Widget(final val manager: WidgetManager) {
   private var closed      = false
   private var holdCount   = 0
   private var held        = Vector.empty[String]
+  private var atomicDepth = 0
+  private var deferred    = Vector.empty[() => Unit]
 
   /** Declares a property, part of the state of this widget
     *
@@ -147,7 +152,7 @@ abstract class Widget(final val manager: WidgetManager) {
     value: Encoded,
     references: Seq[Widget] = Nil
   ): Unit = {
-    val formerOpt = lock.synchronized {
+    val notification = lock.synchronized {
       val former = state0.getOrElse(name, Encoded.Null)
       if (former == value && state0.contains(name)) None
       else {
@@ -163,11 +168,56 @@ abstract class Widget(final val manager: WidgetManager) {
             references.foreach(_.open())
             sendState(ListMap(name -> value), "update")
           }
-        Some((former, formerRefs))
+        changed(name, former, value, formerRefs)
       }
     }
-    for ((former, formerRefs) <- formerOpt)
-      notifyObservers(name, former, value, formerRefs)
+    notification.foreach(_())
+  }
+
+  /** Runs `f` holding the lock of the widgets of this manager, notifying the observers of the
+    * changes `f` makes to the state of this widget only once it's done
+    *
+    * The state of this widget can't change while `f` runs, other than via `f`, and observers see
+    * all the changes `f` makes at once.
+    */
+  private[widgets] final def atomically[T](f: => T): T = {
+    var notifications = Vector.empty[() => Unit]
+    try
+      lock.synchronized {
+        atomicDepth += 1
+        try f
+        finally {
+          atomicDepth -= 1
+          if (atomicDepth == 0) {
+            notifications = deferred
+            deferred = Vector.empty
+          }
+        }
+      }
+    finally notifications.foreach(_())
+  }
+
+  /** Notifies the observers of `name`, that may not be part of the state, of a change of something
+    * outside of the state of this widget
+    */
+  private[widgets] final def notifyKey(name: String): Unit =
+    lock.synchronized(changed(name, Encoded.Null, Encoded.Null, Nil)).foreach(_())
+
+  // must be called with lock held
+  // the returned notification is to be run once the lock is released, if any (else it's run
+  // at the end of the enclosing atomically call)
+  private def changed(
+    name: String,
+    former: Encoded,
+    value: Encoded,
+    formerRefs: Seq[Widget]
+  ): Option[() => Unit] = {
+    val notification = () => notifyObservers(name, former, value, formerRefs)
+    if (atomicDepth > 0) {
+      deferred = deferred :+ notification
+      None
+    }
+    else Some(notification)
   }
 
   /** Runs `f`, sending the changes it makes to the state of this widget in a single message
@@ -213,14 +263,23 @@ abstract class Widget(final val manager: WidgetManager) {
   final def open(): this.type = {
     lock.synchronized {
       if (!opened && !closed) {
+        // set before opening the widgets we reference, in case they reference us back
         opened = true
-        references0.valuesIterator.flatten.foreach(_.open())
-        val (state0, paths, buffers) = Encoded.toMessage(encodedState)
-        manager.openComm(
-          this,
-          ujson.Obj("state" -> state0, "buffer_paths" -> paths),
-          buffers
-        )
+        try {
+          references0.valuesIterator.flatten.foreach(_.open())
+          val (state0, paths, buffers) = Encoded.toMessage(encodedState)
+          manager.openComm(
+            this,
+            ujson.Obj("state" -> state0, "buffer_paths" -> paths),
+            buffers
+          )
+        }
+        catch {
+          case NonFatal(e) =>
+            // not open in the front-end, let a later call try again
+            opened = false
+            throw e
+        }
       }
     }
     this
@@ -306,7 +365,9 @@ abstract class Widget(final val manager: WidgetManager) {
     lock.synchronized {
       id0 = commId
       opened = true
-      for (name <- state.fieldNames if !name.startsWith("_"))
+      // the model identity is given by the class of this widget, the rest is part of the state,
+      // even fields starting with "_" (_dom_classes, _options_labels, …)
+      for (name <- state.fieldNames if !Widget.identityKeys(name))
         state0 = Widget.updated(state0, name, state.field(name))
     }
   }
@@ -328,7 +389,9 @@ abstract class Widget(final val manager: WidgetManager) {
             obj.value.get("state") match {
               case Some(state: ujson.Obj) =>
                 val update = Encoded.fromMessage(state, paths, buffers)
-                updateFromFrontend(ListMap(update.fieldNames.map(n => n -> update.field(n)): _*))
+                // the model identity is given by the class of this widget, it can't change
+                val fields = update.fieldNames.filter(!Widget.identityKeys(_))
+                updateFromFrontend(ListMap(fields.map(n => n -> update.field(n)): _*))
               case _ =>
             }
           case Some(ujson.Str("request_state")) =>
@@ -351,7 +414,7 @@ abstract class Widget(final val manager: WidgetManager) {
     }
 
   private def updateFromFrontend(update: ListMap[String, Encoded]): Unit = {
-    val changes = lock.synchronized {
+    val notifications = lock.synchronized {
       if (manager.echo) {
         val echoed = update.filter { case (name, _) => !noEcho.contains(name) }
         if (echoed.nonEmpty && opened && !closed)
@@ -366,12 +429,11 @@ abstract class Widget(final val manager: WidgetManager) {
             state0 = Widget.updated(state0, name, value)
             // widgets referenced by front-ends are open, and can be found via the manager
             references0 = references0 - name
-            Seq((name, former, value, formerRefs))
+            changed(name, former, value, formerRefs).toSeq
           }
       }
     }
-    for ((name, former, value, formerRefs) <- changes)
-      notifyObservers(name, former, value, formerRefs)
+    notifications.foreach(_())
   }
 
   /** Like in ipywidgets, the class of the widget, along with the fields of its state that don't
@@ -384,6 +446,8 @@ abstract class Widget(final val manager: WidgetManager) {
           !name.startsWith("_") &&
           defaults.get(name).forall(_ != value) &&
           references0.getOrElse(name, Nil).isEmpty &&
+          // references set by front-ends, that aren't in references0
+          !Widget.hasReferences(value.json) &&
           value.buffers.isEmpty
       }
     }
@@ -402,6 +466,16 @@ abstract class Widget(final val manager: WidgetManager) {
 }
 
 object Widget {
+
+  /** Fields of the state giving the model of a widget, that are not properties */
+  private[widgets] val identityKeys = Set(
+    "_model_name",
+    "_model_module",
+    "_model_module_version",
+    "_view_name",
+    "_view_module",
+    "_view_module_version"
+  )
 
   // ListMap#updated keeps the position of existing keys in Scala 2.13 and 3, but moves them
   // last in Scala 2.12: this keeps the order of the state (that of the property declarations)
@@ -425,6 +499,14 @@ object Widget {
   private def newId(): String =
     if (useRandomIds) UUID.randomUUID().toString.replace("-", "")
     else "%032x".format(idCounter.incrementAndGet())
+
+  private def hasReferences(json: ujson.Value): Boolean =
+    json match {
+      case ujson.Str(s)      => s.startsWith("IPY_MODEL_")
+      case ujson.Arr(values) => values.exists(hasReferences)
+      case obj: ujson.Obj    => obj.value.valuesIterator.exists(hasReferences)
+      case _                 => false
+    }
 
   private final class Observer(val f: (Encoded, Encoded) => Unit)
   private final class MessageHandler(val f: (ujson.Value, Seq[Array[Byte]]) => Unit)

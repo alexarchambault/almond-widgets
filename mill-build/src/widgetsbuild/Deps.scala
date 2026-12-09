@@ -4,7 +4,6 @@ import mill.scalalib.*
 
 object Deps {
   def almondApi              = mvn"sh.almond::api:${Versions.almond}"
-  def almondKernel           = mvn"sh.almond::kernel:${Versions.almond}"
   def almondScalaInterpreter = mvn"sh.almond::scala-interpreter:${Versions.almond}"
   // the kernel pulls the compiler of the oldest Scala version of its binary version, depending on
   // it explicitly gets the one of the Scala version the tests run with

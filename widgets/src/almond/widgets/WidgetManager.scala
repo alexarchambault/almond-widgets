@@ -33,6 +33,9 @@ final class WidgetManager(private val commHandler: CommHandler, val echo: Boolea
 
   private val widgets0 = new ConcurrentHashMap[String, Widget]
 
+  /** Lock guarding the state of the widgets of this manager, along with the messages sending it */
+  private[widgets] val lock = new Object
+
   /** The open widget with id `id`, if any */
   def widget(id: String): Option[Widget] =
     Option(widgets0.get(id))
@@ -155,7 +158,13 @@ final class WidgetManager(private val commHandler: CommHandler, val echo: Boolea
     // registering things before sending comm_open, so that we don't miss the first messages
     widgets0.put(widget.id, widget)
     commHandler.registerCommId(widget.id, target)
-    commHandler.commOpen(targetName, widget.id, bytes(data), versionMetadata, buffers)
+    try commHandler.commOpen(targetName, widget.id, bytes(data), versionMetadata, buffers)
+    catch {
+      case NonFatal(e) =>
+        widgets0.remove(widget.id)
+        commHandler.unregisterCommId(widget.id)
+        throw e
+    }
   }
 
   private[widgets] def send(widget: Widget, data: ujson.Value, buffers: Seq[Array[Byte]]): Unit =

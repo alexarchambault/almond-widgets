@@ -50,8 +50,9 @@ object WidgetsKernelTests extends TestSuite {
 
   override def utestAfterAll() = {
     threads.attemptShutdown()
-    if (!attemptShutdownExecutionContext(interpreterEc))
-      println(s"Don't know how to shutdown $interpreterEc")
+    for (ec <- Seq(interpreterEc, cancellablesEc))
+      if (!attemptShutdownExecutionContext(ec))
+        println(s"Don't know how to shutdown $ec")
   }
 
   val tests = Tests {

@@ -8,7 +8,7 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.time.Instant
-import java.util.Locale
+import java.util.{Arrays, Locale}
 
 import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
@@ -45,21 +45,34 @@ trait ButtonExtras { self: Button =>
   */
 trait OutputExtras { self: Output =>
 
+  // whether to clear the outputs before appending the next one, see clearOutput
+  // (only accessed in atomically blocks)
+  private var clearPending = false
+
+  // atomically, so that outputs appended concurrently by other threads aren't lost
   private def appendOutput(output: ujson.Obj): Unit =
-    holdSync {
+    atomically {
       // outputs() gives us copies, that we can change
-      val outputs0 = outputs()
+      val outputs0 =
+        if (clearPending) {
+          clearPending = false
+          Nil
+        }
+        else outputs()
       // merging consecutive stream outputs of the same stream, like the Jupyter UIs do
+      // (only when both texts are strings, the text of stream outputs can also be an array of
+      // lines in outputs set by users)
       val merged = (outputs0.lastOption, output.value.get("output_type")) match {
         case (Some(last: ujson.Obj), Some(ujson.Str("stream")))
             if last.value.get("output_type").contains(ujson.Str("stream")) &&
             last.value.get("name") == output.value.get("name") =>
-          val text = (last.value.get("text"), output.value.get("text")) match {
-            case (Some(ujson.Str(a)), Some(ujson.Str(b))) => a + b
-            case _                                        => ""
+          (last.value.get("text"), output.value.get("text")) match {
+            case (Some(ujson.Str(a)), Some(ujson.Str(b))) =>
+              last("text") = ujson.Str(a + b)
+              Some(outputs0)
+            case _ =>
+              None
           }
-          last("text") = ujson.Str(text)
-          Some(outputs0)
         case _ =>
           None
       }
@@ -120,9 +133,25 @@ trait OutputExtras { self: Output =>
     )
   }
 
-  /** Clears the outputs of this widget */
-  final def clearOutput(): Unit =
-    outputs() = Nil
+  /** Clears the outputs of this widget
+    *
+    * @param wait
+    *   whether to only clear the outputs when the next output gets appended, so that the current
+    *   outputs stay visible until new ones replace them (like `clear_output(wait=True)` in Python)
+    */
+  final def clearOutput(wait: Boolean = false): Unit =
+    atomically {
+      clearPending = wait
+      if (!wait)
+        outputs() = Nil
+    }
+
+  /** Clears the outputs of this widget if a call to `clearOutput(wait = true)` is still pending */
+  private[widgets] final def clearPendingOutput(): Unit =
+    atomically {
+      if (clearPending)
+        clearOutput()
+    }
 
   /** An [[OutputHandler]] sending what it's given to this widget
     *
@@ -136,7 +165,7 @@ trait OutputExtras { self: Output =>
       def stdout(s: String): Unit                      = appendStdout(s)
       def stderr(s: String): Unit                      = appendStderr(s)
       def display(displayData: DisplayData): Unit      = appendDisplayData(displayData)
-      def clearOutput(waitForNewOutput: Boolean): Unit = self.clearOutput()
+      def clearOutput(waitForNewOutput: Boolean): Unit = self.clearOutput(waitForNewOutput)
       def updateDisplay(displayData: DisplayData): Unit =
         throw new UnsupportedOperationException("Updating displays in output widgets")
       def addPayload(payload: String): Unit = ()
@@ -151,14 +180,22 @@ trait OutputExtras { self: Output =>
         buffer.synchronized(buffer.write(b))
       override def write(b: Array[Byte], off: Int, len: Int): Unit =
         buffer.synchronized(buffer.write(b, off, len))
-      override def flush(): Unit = {
-        val s = buffer.synchronized {
-          val s = new String(buffer.toByteArray, StandardCharsets.UTF_8)
+      // appending with the lock held, so that text flushed concurrently is appended in order
+      private def flush(all: Boolean): Unit =
+        buffer.synchronized {
+          val bytes = buffer.toByteArray
+          // keeping an incomplete UTF-8 sequence at the end for later, when bytes get written
+          // directly (when copying streams, say), rather than via the methods of PrintStream
+          val len = if (all) bytes.length else OutputExtras.completeUtf8Length(bytes)
           buffer.reset()
-          s
+          buffer.write(bytes, len, bytes.length - len)
+          if (len > 0)
+            append(new String(bytes, 0, len, StandardCharsets.UTF_8))
         }
-        append(s)
-      }
+      override def flush(): Unit =
+        flush(all = false)
+      override def close(): Unit =
+        flush(all = true)
     }
     new PrintStream(stream, true, "UTF-8")
   }
@@ -190,8 +227,31 @@ trait OutputExtras { self: Output =>
         appendException(e)
     }
     finally {
-      out.flush()
-      err.flush()
+      out.close()
+      err.close()
+    }
+  }
+}
+
+private[widgets] object OutputExtras {
+
+  /** The length of `bytes`, minus that of an incomplete UTF-8 sequence at its end, if any */
+  def completeUtf8Length(bytes: Array[Byte]): Int = {
+    val len = bytes.length
+    // the start of the last sequence, skipping continuation bytes (at most 3)
+    var start = len - 1
+    while (start >= 0 && start >= len - 3 && (bytes(start) & 0xc0) == 0x80)
+      start -= 1
+    if (start < 0) len
+    else {
+      val lead = bytes(start) & 0xff
+      val sequenceLength =
+        if (lead >= 0xf8) 1 // invalid, nothing to wait for
+        else if (lead >= 0xf0) 4
+        else if (lead >= 0xe0) 3
+        else if (lead >= 0xc0) 2
+        else 1
+      if (len - start < sequenceLength) start else len
     }
   }
 }
@@ -204,6 +264,19 @@ final case class UploadedFile(
   content: Array[Byte],
   lastModified: Instant
 ) {
+  // comparing contents, rather than the references of arrays
+  override def equals(obj: Any): Boolean =
+    obj match {
+      case other: UploadedFile =>
+        name == other.name &&
+        mimeType == other.mimeType &&
+        size == other.size &&
+        Arrays.equals(content, other.content) &&
+        lastModified == other.lastModified
+      case _ => false
+    }
+  override def hashCode(): Int =
+    (name, mimeType, size, Arrays.hashCode(content), lastModified).##
   override def toString: String =
     s"UploadedFile($name, $mimeType, $size bytes, last modified $lastModified)"
 }
@@ -216,14 +289,17 @@ object UploadedFile {
           "name"          -> Encoded(ujson.Str(file.name)),
           "type"          -> Encoded(ujson.Str(file.mimeType)),
           "size"          -> Encoded(ujson.Num(file.size.toDouble)),
-          "content"       -> Encoded.bytes(file.content),
+          "content"       -> Codec.bytes.encode(file.content),
           "last_modified" -> Encoded(ujson.Num(file.lastModified.toEpochMilli.toDouble))
         )
       def decode(value: Encoded): UploadedFile =
         value.json match {
           case obj: ujson.Obj =>
             def field[T](key: String, codec: Codec[T], default: T): T =
-              if (obj.value.contains(key)) codec.decode(value.field(key)) else default
+              obj.value.get(key) match {
+                case None | Some(ujson.Null) => default
+                case Some(_)                 => codec.decode(value.field(key))
+              }
             UploadedFile(
               field("name", Codec.optionalString, ""),
               field("type", Codec.optionalString, ""),
@@ -241,18 +317,27 @@ object UploadedFile {
 trait MediaCompanion[W] {
   protected def fromBytes(value: Array[Byte], format: String)(implicit manager: WidgetManager): W
 
-  /** Reads `path`, guessing the format from its extension */
+  /** Reads `path`, guessing the format from its extension
+    *
+    * The format is the subtype of the MIME type of the file (`png` for `image/png`), that
+    * front-ends use to show it.
+    */
   def fromFile(path: Path)(implicit manager: WidgetManager): W = {
-    val name = path.getFileName.toString
+    val name = Option(path.getFileName).fold("")(_.toString)
     val ext = name.lastIndexOf('.') match {
       case -1  => ""
       case idx => name.substring(idx + 1).toLowerCase(Locale.ROOT)
     }
     val format = ext match {
-      case "jpg" => "jpeg"
-      case "svg" => "svg+xml"
-      case "mp3" => "mpeg"
-      case other => other
+      case "jpg" | "jpe"         => "jpeg"
+      case "tif"                 => "tiff"
+      case "svg"                 => "svg+xml"
+      case "ico"                 => "x-icon"
+      case "mp3"                 => "mpeg"
+      case "oga" | "ogv" | "ogg" => "ogg"
+      case "m4a" | "m4v"         => "mp4"
+      case "mov"                 => "quicktime"
+      case other                 => other
     }
     fromBytes(Files.readAllBytes(path), format)
   }

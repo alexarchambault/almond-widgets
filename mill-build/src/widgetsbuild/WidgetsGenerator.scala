@@ -32,17 +32,44 @@ object WidgetsGenerator {
   private final case class SelectionKind(
     parent: String,
     valueType: String,
-    valueDefault: String
+    valueDefault: String,
+    // documentation of the value parameter of apply
+    valueHelp: String,
+    // like in ipywidgets, sliders need options, as they always have a value selected
+    needsOptions: Boolean = false
   )
 
+  private val singleSelection = SelectionKind(
+    "SingleSelectionWidget",
+    "Option[T]",
+    "None",
+    "initially selected value (the first option is selected by default, if any)"
+  )
   private val selectionKinds = Map(
-    "DropdownModel"             -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "RadioButtonsModel"         -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "SelectModel"               -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "ToggleButtonsModel"        -> SelectionKind("SingleSelectionWidget", "Option[T]", "None"),
-    "SelectionSliderModel"      -> SelectionKind("SliderSelectionWidget", "Option[T]", "None"),
-    "SelectMultipleModel"       -> SelectionKind("MultipleSelectionWidget", "Seq[T]", "Nil"),
-    "SelectionRangeSliderModel" -> SelectionKind("RangeSelectionWidget", "Option[(T, T)]", "None")
+    "DropdownModel"      -> singleSelection,
+    "RadioButtonsModel"  -> singleSelection,
+    "SelectModel"        -> singleSelection,
+    "ToggleButtonsModel" -> singleSelection,
+    "SelectionSliderModel" -> SelectionKind(
+      "SliderSelectionWidget",
+      "Option[T]",
+      "None",
+      "initially selected value (the first option is selected by default)",
+      needsOptions = true
+    ),
+    "SelectMultipleModel" -> SelectionKind(
+      "MultipleSelectionWidget",
+      "Seq[T]",
+      "Nil",
+      "initially selected values (nothing is selected by default)"
+    ),
+    "SelectionRangeSliderModel" -> SelectionKind(
+      "RangeSelectionWidget",
+      "Option[(T, T)]",
+      "None",
+      "initially selected range (the first option, for both ends, by default)",
+      needsOptions = true
+    )
   )
 
   /** Hand-written traits some widgets extend */
@@ -426,13 +453,16 @@ object WidgetsGenerator {
     for (kind <- selectionOpt) {
       line("    *")
       line("    * @param options")
-      line("    *   values users can select")
+      line(
+        if (kind.needsOptions) "    *   values users can select (at least one)"
+        else "    *   values users can select"
+      )
       line("    * @param labels")
       line(
         "    *   labels of the options, as shown to users (defaults to the `toString` of options)"
       )
       line("    * @param value")
-      line("    *   initially selected values (the first option is selected by default, if any)")
+      line(s"    *   ${kind.valueHelp}")
     }
     for (attr <- applyAttrs) {
       val help = docLines(attr.help)
@@ -445,7 +475,7 @@ object WidgetsGenerator {
     line("    */")
     val params = selectionOpt.toSeq.flatMap { kind =>
       Seq(
-        "options: Seq[T] = Nil",
+        if (kind.needsOptions) "options: Seq[T]" else "options: Seq[T] = Nil",
         "labels: Seq[String] = Nil",
         s"value: ${kind.valueType} = ${kind.valueDefault}"
       )

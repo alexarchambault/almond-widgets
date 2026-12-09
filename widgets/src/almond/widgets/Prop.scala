@@ -1,5 +1,7 @@
 package almond.widgets
 
+import scala.util.control.NonFatal
+
 /** Something registered for later, that can be cancelled (callbacks, links, …) */
 trait Subscription {
   def cancel(): Unit
@@ -43,7 +45,17 @@ abstract class Prop[T] {
     observeChange((_, newValue) => f(newValue))
 
   override def toString: String =
-    s"Prop(${apply()})"
+    s"Prop(${Prop.show(apply())})"
+}
+
+object Prop {
+  // toString shouldn't throw, even if decoding the value fails (so that printing properties in
+  // REPLs or debuggers works)
+  private[widgets] def show(value: => Any): String =
+    try String.valueOf(value)
+    catch {
+      case NonFatal(e) => s"<error: $e>"
+    }
 }
 
 /** A property that is part of the state of its widget, synced with the front-end
@@ -75,7 +87,7 @@ final class StateProp[T] private[widgets] (
     }
 
   override def toString: String =
-    s"StateProp($name, ${apply()})"
+    s"StateProp($name, ${Prop.show(apply())})"
 }
 
 /** A property computed from other properties, that isn't directly synced with the front-end */

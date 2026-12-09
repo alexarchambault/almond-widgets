@@ -37,6 +37,19 @@ final case class Encoded(json: ujson.Value, buffers: Seq[Encoded.Buffer] = Nil) 
     (fromJson ++ fromBuffers).distinct
   }
 
+  // the order of buffers doesn't matter (their paths are what matter), and depends on who encoded
+  // the value (the kernel, or a front-end)
+  override def equals(obj: Any): Boolean =
+    obj match {
+      case other: Encoded =>
+        json == other.json &&
+        (buffers == other.buffers ||
+        (buffers.length == other.buffers.length && buffers.toSet == other.buffers.toSet))
+      case _ => false
+    }
+  override def hashCode(): Int =
+    (json, buffers.toSet).##
+
   override def toString: String =
     if (buffers.isEmpty) s"Encoded(${json.render()})"
     else s"Encoded(${json.render()}, ${buffers.mkString(", ")})"
@@ -58,9 +71,10 @@ object Encoded {
 
     def fromJson(json: ujson.Value): Option[PathElem] =
       json match {
-        case ujson.Str(key)                    => Some(Key(key))
-        case ujson.Num(n) if n == math.rint(n) => Some(Index(n.toInt))
-        case _                                 => None
+        case ujson.Str(key) => Some(Key(key))
+        case ujson.Num(n) if n >= 0 && n <= Int.MaxValue && n == math.rint(n) =>
+          Some(Index(n.toInt))
+        case _ => None
       }
   }
 
@@ -88,12 +102,19 @@ object Encoded {
   def bytes(data: Array[Byte]): Encoded =
     Encoded(ujson.Null, Seq(Buffer(Nil, data)))
 
-  /** An object, whose fields are `fields` */
-  def obj(fields: (String, Encoded)*): Encoded =
+  /** An object, whose fields are `fields` (the last value of duplicated keys wins) */
+  def obj(fields: (String, Encoded)*): Encoded = {
+    val lastIndices = fields.iterator.map(_._1).zipWithIndex.toMap
+    val fields0 = fields.iterator.zipWithIndex.collect {
+      case (field, idx) if lastIndices(field._1) == idx => field
+    }.toVector
     Encoded(
-      ujson.Obj.from(fields.map { case (k, v) => k -> v.json }),
-      fields.flatMap { case (k, v) => v.buffers.map(b => b.copy(path = PathElem.Key(k) +: b.path)) }
+      ujson.Obj.from(fields0.map { case (k, v) => k -> v.json }),
+      fields0.flatMap { case (k, v) =>
+        v.buffers.map(b => b.copy(path = PathElem.Key(k) +: b.path))
+      }
     )
+  }
 
   /** An array, whose elements are `values` */
   def arr(values: Seq[Encoded]): Encoded =
@@ -150,6 +171,9 @@ object Encoded {
       case Seq(PathElem.Key(key)) =>
         for (obj <- json.objOpt)
           obj(key) = ujson.Null
+      case Seq(PathElem.Index(idx)) =>
+        for (arr <- json.arrOpt if idx >= 0 && idx < arr.length)
+          arr(idx) = ujson.Null
       case Seq(PathElem.Key(key), rest @ _*) =>
         for (obj <- json.objOpt; value <- obj.get(key))
           putNull(value, rest)

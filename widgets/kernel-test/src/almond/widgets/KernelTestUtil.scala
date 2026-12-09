@@ -1,7 +1,7 @@
 package almond.widgets
 
 import java.io.File
-import java.net.{URI, URLClassLoader}
+import java.net.URLClassLoader
 import java.util.UUID
 import java.util.jar.{Attributes, JarFile}
 
@@ -76,13 +76,15 @@ object KernelTestUtil {
     // When the class path is passed via a manifest JAR, Ammonite only sees that JAR - add the
     // ones it references in a URLClassLoader, so that it finds them
     val manifestClassPathOpt = appClassPath match {
-      case Seq(jar) =>
+      case Seq(jar) if new File(jar).isFile =>
         val jarFile = new JarFile(jar)
         try
           Option(jarFile.getManifest).flatMap { manifest =>
-            Option(manifest.getMainAttributes.get(Attributes.Name.CLASS_PATH)).collect {
-              case classPath: String =>
-                classPath.split("\\s+").map(new URI(_).toURL)
+            Option(manifest.getMainAttributes.getValue(Attributes.Name.CLASS_PATH)).map {
+              classPath =>
+                // entries are URLs, relative to the manifest JAR
+                val base = new File(jar).toURI
+                classPath.split("\\s+").filter(_.nonEmpty).map(base.resolve(_).toURL)
             }
           }
         finally jarFile.close()
