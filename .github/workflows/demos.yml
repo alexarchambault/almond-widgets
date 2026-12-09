@@ -1,0 +1,98 @@
+name: README demos
+
+# Records the README demo animations (see docs/demos/README.md) with a real JupyterLab, uploads
+# them as an artifact, and optionally opens a pull request updating docs/media.
+# Run manually from the Actions tab or via `gh workflow run demos.yml`.
+on:
+  workflow_dispatch:
+    inputs:
+      almond-version:
+        description: Almond version to record the demos with
+        required: false
+        default: "0.16.0"
+      scala-version:
+        description: Scala version of the kernel
+        required: false
+        default: "2.13.18"
+      local-widgets:
+        description: Publish and use the local checkout of almond-widgets instead of Maven Central
+        type: boolean
+        default: false
+      demos:
+        description: Demos to record, space-separated, like "hero interact" (all by default)
+        required: false
+        default: ""
+      open-pull-request:
+        description: Open a pull request with the new animations
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - uses: coursier/cache-action@v8.2.0
+    - uses: coursier/setup-action@v3.1
+      with:
+        jvm: 21
+    - name: Install uv, ffmpeg, and Chromium
+      run: |
+        pipx install uv
+        sudo apt-get update
+        sudo apt-get install -y ffmpeg
+        cd docs/demos
+        npm ci --no-audit --no-fund
+        npx playwright-core install --with-deps chromium-headless-shell
+      shell: bash
+    - name: Record demos
+      env:
+        ALMOND_VERSION: ${{ inputs.almond-version }}
+        SCALA_VERSION: ${{ inputs.scala-version }}
+        LOCAL_WIDGETS: ${{ inputs.local-widgets }}
+        INPUT_DEMOS: ${{ inputs.demos }}
+      run: |
+        demos=()
+        for demo in $INPUT_DEMOS; do
+          demos+=("docs/demos/$demo.sc")
+        done
+        docs/demos/record.sh "${demos[@]}"
+      shell: bash
+    - uses: actions/upload-artifact@v7
+      with:
+        name: readme-demos
+        path: docs/media
+    - name: Open pull request
+      if: inputs.open-pull-request
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ALMOND_VERSION: ${{ inputs.almond-version }}
+      run: |
+        if [ -z "$(git status --porcelain docs/media)" ]; then
+          echo "No changes in the recordings"
+          exit 0
+        fi
+        branch="readme-demos-$GITHUB_RUN_ID"
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git switch -c "$branch"
+        git add docs/media
+        git commit -m "Re-record README demos with Almond $ALMOND_VERSION"
+        git push origin "$branch"
+        gh pr create \
+          --base "$GITHUB_REF_NAME" \
+          --head "$branch" \
+          --title "Re-record README demos with Almond $ALMOND_VERSION" \
+          --body "Recorded by the [README demos workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+      shell: bash

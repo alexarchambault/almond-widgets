@@ -1,0 +1,13 @@
+[project]
+name = "almond-widgets-demos"
+version = "0.0.0"
+description = "JupyterLab environment used to record the almond-widgets README demos"
+requires-python = ">=3.10"
+dependencies = [
+  "anywidget>=0.9",
+  "jupyterlab>=4",
+  "jupyterlab-widgets>=3",
+]
+
+[tool.uv]
+package = false

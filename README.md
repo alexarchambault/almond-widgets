@@ -8,19 +8,10 @@ Interactive [Jupyter widgets](https://ipywidgets.readthedocs.io) for the [Almond
 
 `almond.widgets` provides Scala counterparts of the [ipywidgets 8](https://ipywidgets.readthedocs.io) widget library for **Scala 3**, **2.13**, and **2.12**.
 
-```scala
-//> using dep sh.almond::widgets:0.1.0
-
-import almond.widgets._
-
-val slider = IntSlider(value = 5, min = 0, max = 10, description = "n")
-val label  = Label(value = "n² = 25")
-slider.value.observe { n =>
-  label.value() = s"n² = ${n * n}"
-}
-
-VBox(Seq(slider, label))
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.webp">
+  <img src="docs/media/hero.webp" alt="Interactive IntSlider and Label widgets in Almond" width="640">
+</picture>
 
 ## Contents
 
@@ -93,6 +84,11 @@ HBox(Seq(a, b)) // displays a and b side by side
 
 Call `display()` on a widget to render it anywhere inside a cell. A widget can be displayed multiple times — all views stay in sync.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/display-dark.webp">
+  <img src="docs/media/display.webp" alt="Creating and displaying multiple IntSlider widgets" width="640">
+</picture>
+
 ### Properties and observers
 
 Each widget property is a `Prop`. Read its current value with `()`, and update it with `() =` (or `:=`):
@@ -122,6 +118,11 @@ slider.holdSync {
 }
 ```
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/properties-dark.webp">
+  <img src="docs/media/properties.webp" alt="Two-way property syncing and holdSync on a FloatSlider" width="640">
+</picture>
+
 ### Buttons
 
 Use `onClick` to handle clicks on a `Button`:
@@ -133,6 +134,11 @@ button.onClick {
 }
 button
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons-dark.webp">
+  <img src="docs/media/buttons.webp" alt="Button click callbacks updating a Label" width="640">
+</picture>
 
 ### Selection widgets
 
@@ -157,6 +163,11 @@ The shape of `value` matches the kind of selection widget:
 - **Multiple selection** (`SelectMultiple`): `Seq[T]`
 - **Range selection** (`SelectionRangeSlider`): `(T, T)`
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/selection-dark.webp">
+  <img src="docs/media/selection.webp" alt="Dropdown selection widget with custom labels and typed Scala values" width="640">
+</picture>
+
 ### Containers and layout
 
 Compose widgets with `HBox`, `VBox`, `Box`, `GridBox`, `Tab`, `Accordion`, and `Stack`, and control CSS styling through `Layout`:
@@ -175,6 +186,11 @@ Tab(
   titles = Seq("Slider", "Text")
 )
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/containers-dark.webp">
+  <img src="docs/media/containers.webp" alt="Tab container switching between Slider and Text widgets" width="640">
+</picture>
 
 ### Output widgets
 
@@ -200,6 +216,11 @@ Html("<b>Bold</b>").display()(out.outputHandler)
 > [!NOTE]
 > `capture` redirects `println`, `Console.out`, and `Console.err` on the current thread only (output written directly to `System.out` or `System.err` is not captured).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/output-dark.webp">
+  <img src="docs/media/output.webp" alt="Output widget capturing println and rich HTML from a button callback" width="640">
+</picture>
+
 ### Interact
 
 `interact` calls a function whenever any of its input widgets (up to 4) changes, rendering both printed output and the returned value (including rich `Display` values) below the controls:
@@ -209,6 +230,11 @@ interact(IntSlider(value = 5, max = 20), Checkbox(description = "double")) { (n,
   if (double) 2 * n else n
 }
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/interact-dark.webp">
+  <img src="docs/media/interact.webp" alt="interact helper recomputing output from IntSlider and Checkbox" width="640">
+</picture>
 
 ### Linking widgets
 
@@ -223,6 +249,11 @@ val text   = IntText()
 jslink(slider.value, text.value)
 HBox(Seq(slider, text))
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/linking-dark.webp">
+  <img src="docs/media/linking.webp" alt="Front-end jslink keeping IntSlider and IntText synchronized" width="640">
+</picture>
 
 ### Media and file uploads
 
@@ -247,6 +278,11 @@ upload.value.observe { files =>
 }
 upload
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/media-dark.webp">
+  <img src="docs/media/media.webp" alt="FileUpload widget receiving a CSV file and displaying its size" width="640">
+</picture>
 
 ## Custom widgets
 
@@ -280,6 +316,11 @@ counter
 ```
 
 Install the `anywidget` Python package in your Jupyter environment so its front-end extension is available.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/anywidget-dark.webp">
+  <img src="docs/media/anywidget.webp" alt="Custom Counter widget built with AnyWidget" width="640">
+</picture>
 
 ### Third-party widget libraries
 
@@ -340,6 +381,16 @@ Check code formatting:
 - `widgets[…].kernel-test[…]` runs end-to-end widget tests inside a real Almond Scala kernel.
 
 Like Almond, `widgets` is compiled once per binary Scala version using the oldest supported Scala version for that binary series, while tests are compiled and run across multiple full Scala versions (see [`mill-build/src/widgetsbuild/ScalaVersions.scala`](mill-build/src/widgetsbuild/ScalaVersions.scala)). The Almond and ipywidgets versions built against are configured in [`mill-build/src/widgetsbuild/Versions.scala`](mill-build/src/widgetsbuild/Versions.scala).
+
+### Updating README demos
+
+The demo animations in [`docs/media/`](docs/media) are recorded from a real JupyterLab session using the scripts in [`docs/demos/`](docs/demos/README.md):
+
+```sh
+docs/demos/record.sh
+```
+
+They can also be re-recorded via the [README demos workflow](.github/workflows/demos.yml).
 
 ## License
 
