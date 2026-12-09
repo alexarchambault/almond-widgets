@@ -19,8 +19,13 @@ object widgets extends Cross[Widgets](ScalaVersions.binaries)
 
 trait Widgets extends CrossScalaModule with WidgetsScalaModule with PublishModule {
   def mvnDeps = Seq(
-    Deps.almondApi,
     Deps.ujson
+  )
+  // The kernel loading widgets provides almond's API, so users get the one of their kernel. It's
+  // marked as provided in our POMs, which then don't depend on the almond snapshot we build
+  // against.
+  def compileMvnDeps = Seq(
+    Deps.almondApi
   )
 
   // Target the oldest JVM almond supports
@@ -92,8 +97,9 @@ trait Widgets extends CrossScalaModule with WidgetsScalaModule with PublishModul
   trait WidgetsTestModule extends Cross.Module[String] with WidgetsScalaModule
       with TestModule.Utest {
     def scalaVersion = crossValue
-    def moduleDeps   = Seq(Widgets.this)
-    def mvnDeps      = Seq(Deps.utest)
+    def moduleDeps = Seq(Widgets.this)
+    // almond's API is a compile-only dependency of widgets, that the kernel provides
+    def mvnDeps = Seq(Deps.almondApi, Deps.utest)
 
     // Force the Scala artifacts the modules we depend on pull to our Scala version. Mill forces the
     // ones whose name it can spell out without the Scala 3 suffix, which leaves
